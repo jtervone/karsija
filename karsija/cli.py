@@ -1,4 +1,4 @@
-"""Command line interface: `karsija scan ROOT`, `karsija serve ROOT`."""
+"""Command line interface: `karsija scan ROOT`, `karsija serve ROOT`, `karsija cache prune [ROOT ...]`."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from pathlib import Path
 
 import cv2
 
+from karsija import cache
 from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError, move_rejects, xmp_set, xmp_values
 from karsija.analysis import Shot, analyse_file, group_shots, judge
 from karsija.library import collect_shots, find_event_dirs, load_image, source_file
@@ -179,7 +180,17 @@ SERVE_EPILOG = (
     "Palvelin kirjoittaa kirjastoon vain, kun tapahtuma toteutetaan (Toteuta) tai palautetaan "
     "(Palauta karsitut). Päätökset ja analyysit tallentuvat tietokantaan, "
     "oletuksena kirjaston ulkopuolelle (ks. --db), ja esikatselukuvat välimuistiin (ks. --previews; "
-    "tavallisesti 0,5–1 Mt kuvaa kohden, kansion voi poistaa milloin vain)."
+    "tavallisesti 0,5–1 Mt kuvaa kohden; vanhat poistaa karsija cache prune, ja kansion voi poistaa milloin vain)."
+)
+
+
+PRUNE_EPILOG = (
+    "Oletuksena mitään ei poisteta: komento näyttää, montako esikatselua poistettaisiin ja kuinka paljon tilaa "
+    "vapautuisi; --delete poistaa ne. Säilytetään jokaisen kirjaston esikatselut, jonka palvelin (karsija serve) "
+    "on käynnistetty tällä esikatselukansiolla, sekä komennolle annettujen kirjastojen. Poistettavia ovat vain "
+    "kansion päätasolla olevat karsijan nimeämät esikatselutiedostot; kirjastoon, undone-kansioon tai muihin "
+    "tiedostoihin ei kosketa. Komennon voi ajaa palvelimen ollessa käynnissä. Jos jokin kirjasto ei ole "
+    "saatavilla (esim. irrotettu levy), mitään ei poisteta."
 )
 
 
@@ -271,6 +282,39 @@ def build_parser() -> argparse.ArgumentParser:
         help="rajapinnan kokeilusivu osoitteeseen /docs (lataa Swagger UI:n cdn.jsdelivr.net:stä)",
     )
     sv.set_defaults(func=serve)
+
+    ca = sub.add_parser("cache", help="esikatselukuvien välimuisti", description="Esikatselukuvien välimuisti.")
+    ca_sub = ca.add_subparsers(dest="cache_command", required=True)
+    pr = ca_sub.add_parser(
+        "prune",
+        help="poista esikatselut, joita mikään nykyinen kuva ei käytä",
+        description="Näytä välimuistin koko ja poista esikatselut, joita mikään nykyinen kuva ei käytä.",
+        epilog=PRUNE_EPILOG,
+    )
+    pr.add_argument(
+        "root",
+        type=Path,
+        nargs="*",
+        help="kirjastot, joiden esikatselut säilytetään (palvelimen käyttämät kirjastot tiedetään ilmankin)",
+    )
+    pr.add_argument(
+        "--previews",
+        type=Path,
+        default=None,
+        metavar="KANSIO",
+        help="esikatselukuvien välimuisti (oletus: $XDG_CACHE_HOME/karsija/previews, "
+        "ilman muuttujaa ~/.cache/karsija/previews)",
+    )
+    pr.add_argument("--delete", action="store_true", help="poista käyttämättömät (ilman tätä vain näytetään)")
+    pr.add_argument(
+        "--forget",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="JUURI",
+        help="unohda kirjasto, jota ei enää ole (sen esikatselut poistetaan); voi antaa useasti",
+    )
+    pr.set_defaults(func=cache_prune)
     return ap
 
 
@@ -279,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         argv
         and not argv[0].startswith("-")
-        and argv[0] not in ("scan", "serve")
+        and argv[0] not in ("scan", "serve", "cache")
         and Path(argv[0]).expanduser().is_dir()
     ):
         # the old script took the library root as its first argument
@@ -487,6 +531,8 @@ def serve(args: argparse.Namespace) -> int:
             "tehdä. Valitse toinen kansio valitsimella --previews.",
             file=sys.stderr,
         )
+    elif not preview_dir.is_relative_to(root):  # `cache prune` keeps the previews of the libraries registered
+        cache.register_library(preview_dir, root, db_path)
     if not is_loopback(args.host):
         print(
             f"VAROITUS: palvelin kuuntelee osoitteessa {args.host}. Kuka tahansa verkossa voi selata kirjastoa "
@@ -527,6 +573,100 @@ def serve(args: argparse.Namespace) -> int:
     # an open page keeps its progress stream (SSE) open for good: without a time limit, Ctrl+C would wait for it
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=SHUTDOWN_GRACE)
     return 0
+
+
+def cache_prune(args: argparse.Namespace) -> int:
+    from karsija.apply import default_undone_dir
+
+    started = time.time()
+    preview_dir = (args.previews.expanduser() if args.previews else default_cache_dir()).resolve()
+    if not preview_dir.is_dir():
+        print(f"Esikatselukansiota {preview_dir} ei ole; ei poistettavaa.")
+        return 0
+    forget = {p.expanduser().resolve() for p in args.forget}
+    libraries: dict[Path, cache.Library] = {}
+    for lib in cache.registered_libraries(preview_dir):
+        libraries[lib.root] = lib
+    named = [p.expanduser().resolve() for p in args.root]
+    for root in named:
+        if root not in libraries:
+            libraries[root] = cache.Library(root=root, db=default_db_path(root))
+    unknown = forget - libraries.keys()
+    if unknown:
+        print(f"Kirjastoa ei ole rekisteröity: {', '.join(map(str, sorted(unknown)))}", file=sys.stderr)
+        return 1
+    if forget & set(named):
+        print("Samaa kirjastoa ei voi sekä antaa että unohtaa (--forget).", file=sys.stderr)
+        return 1
+    keep = [lib for root, lib in sorted(libraries.items()) if root not in forget]
+    if not keep:
+        print(
+            f"Ei tiedetä, mitkä kirjastot käyttävät esikatselukansiota {preview_dir}, joten mitään ei poisteta. "
+            "Anna kirjastojen juuret: karsija cache prune ~/Kuvat ...",
+            file=sys.stderr,
+        )
+        return 1
+
+    undone = default_undone_dir().resolve()
+    if preview_dir.is_relative_to(undone):
+        print(f"Esikatselukansio {preview_dir} on palautuskansiossa {undone}; mitään ei poisteta.", file=sys.stderr)
+        return 1
+    for lib in keep:
+        if preview_dir.is_relative_to(lib.root) or lib.root.is_relative_to(preview_dir):
+            print(
+                f"Esikatselukansio {preview_dir} ja kirjasto {lib.root} ovat sisäkkäin; mitään ei poisteta. "
+                "Siirrä esikatselut kirjaston ulkopuolelle (serve --previews).",
+                file=sys.stderr,
+            )
+            return 1
+    missing = [lib.root for lib in keep if not cache.available(lib.root)]
+    if missing:
+        print(
+            "Nämä kirjastot eivät ole saatavilla (kansiota tai sen YYYY/YYYY-MM-DD* -kansioita ei löydy), joten "
+            "mitään ei poisteta:\n"
+            + "".join(f"  {r}\n" for r in missing)
+            + "Liitä levy tai, jos kirjastoa ei enää ole, anna --forget JUURI.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"Esikatselukansio: {preview_dir}\nKirjastot:")
+    used: set[str] = set()
+    for lib in keep:
+        etags, shots = cache.used_etags(lib)
+        used |= etags
+        print(f"  {lib.root} ({shots} kuvaa)")
+    for root in sorted(forget):
+        print(f"  {root} (unohdetaan)")
+
+    found = cache.scan_cache(preview_dir, used, started)
+    total = found.used_bytes + found.unused_bytes
+    print(
+        f"Välimuistissa {human_count(found.used_count + len(found.unused))} ({cache.human_size(total)}): "
+        f"käytössä {human_count(found.used_count)} ({cache.human_size(found.used_bytes)}), "
+        f"käyttämättä {human_count(len(found.unused))} ({cache.human_size(found.unused_bytes)})."
+    )
+    if not args.delete:
+        if found.unused or forget:
+            print("Mitään ei poistettu. Poista käyttämättömät valitsimella --delete.")
+        return 0
+
+    count, size, errors = cache.remove(found.unused)
+    for lib in libraries.values():
+        if lib.root in forget and lib.registration is not None:
+            lib.registration.unlink(missing_ok=True)
+        elif lib.root in named:
+            cache.register_library(preview_dir, lib.root, lib.db or default_db_path(lib.root))
+    print(
+        f"Poistettu {human_count(count)} ({cache.human_size(size)}). Välimuistin koko nyt {cache.human_size(total - size)}."
+    )
+    for e in errors:
+        print(f"Ei voitu poistaa: {e}", file=sys.stderr)
+    return 1 if errors else 0
+
+
+def human_count(n: int) -> str:
+    return f"{n} esikatselu" if n == 1 else f"{n} esikatselua"
 
 
 def analyse_events(store: Store, root: Path, events: list[Path], workers: int) -> dict[Path, list[Shot]]:

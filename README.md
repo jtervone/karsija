@@ -58,6 +58,9 @@ karsija serve --help                             # --host, --allow-host, --worke
 karsija scan ~/Kuvat                             # batch analysis and HTML report, see below
 karsija scan ~/Kuvat --only 2025-06 --report ~/karsinta
 karsija scan --help                              # all options and thresholds
+
+karsija cache prune                              # cache size and what a prune would remove
+karsija cache prune --delete                     # remove the previews no current shot uses
 ```
 
 In a development checkout, prefix these with `uv run` (`uv run karsija serve ~/Kuvat`); `python -m karsija` works
@@ -324,6 +327,7 @@ The server's thresholds are its own; `scan` takes the same five as flags (`--abs
 |---|---|
 | Server database (analyses, decisions, thresholds, apply history) | `~/.local/share/karsija/<hash>.sqlite` (`$XDG_DATA_HOME/karsija/`), or `serve --db FILE` |
 | Preview cache | `~/.cache/karsija/previews/` (`$XDG_CACHE_HOME/karsija/previews/`), or `serve --previews DIR` |
+| Libraries that use a preview folder (for `cache prune`) | `<preview folder>/libraries/<hash>.json` |
 | Apply logs | `<event>/_karsitut/karsija-apply-<id>.json`, and in the server database |
 | Restored applies (created sidecars, changed sidecars, logs) | `~/.cache/karsija/undone/<id>/` (`$XDG_CACHE_HOME/karsija/undone/`) |
 | `scan` report and its database | the `--report` folder (default `./karsintaraportti`) |
@@ -336,9 +340,32 @@ finished analysis job that covered them (with no time shown when there is none).
 are left out of the event; if they come back, their decisions are still there.
 
 Previews are made by the analysis as it goes (a missing one on the first request), one file per shot and size,
-typically 0.5–1 MB per shot. A preview is made again when a file of the shot changes. Old previews are not removed;
-the folder can be deleted at any time. `serve` warns at startup when the preview folder cannot be written, or when
-it is inside the library.
+typically 0.5–1 MB per shot. A preview is made again when a file of the shot changes, and the old one stays until
+`karsija cache prune` removes it (below); the folder can also be deleted at any time. `serve` warns at startup when
+the preview folder cannot be written, or when it is inside the library.
+
+### Pruning the preview cache
+
+`karsija cache prune` shows the size of the preview cache and how many previews no current shot uses: those of
+files that have changed since and of shots that are gone (including rejects moved into `_karsitut/`, which are
+made again if the apply is restored). It removes nothing unless given `--delete`. `--previews DIR` names the
+folder, as for `serve`.
+
+- **Libraries sharing the folder.** Every `serve` registers its library in `<preview folder>/libraries/`, and a
+  prune keeps every preview a shot of any registered library uses, whether the shot is found in the event folders
+  or in the library's server database. The output lists the libraries it counted. A library served only by a
+  karsija older than this command is not registered yet: name it (`karsija cache prune ~/Kuvat ~/Arkisto`, which
+  registers it on `--delete`) or start `serve` on it once.
+- **Unavailable libraries.** If a registered library is not there, or has no `YYYY/YYYY-MM-DD*` folders (an
+  unmounted disk often leaves an empty mount point), nothing is removed. Mount it, or if the library is gone for
+  good, `--forget ROOT` drops its registration and its previews with it.
+- **What is removed.** Only files at the top of the preview folder named as karsija names previews
+  (`<32 hex digits>-grid.jpg`, `…-full.jpg`), and the temporary files of previews whose writing was interrupted
+  over an hour ago. Subfolders, symlinks and other files are not touched. A prune refuses to run when the preview
+  folder and a library are inside one another, or when the preview folder is in `undone/`.
+- **While the server runs.** A prune can run at the same time: previews made in the minute before it started or
+  later are kept, so one the server has just made for a changed file is not removed. A preview it removes that is
+  needed after all is simply made again.
 
 ## `scan`
 
