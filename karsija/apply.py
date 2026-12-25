@@ -106,7 +106,8 @@ def build_plan(store: Store, root: Path, event_id: int) -> Plan:
         if verdict is None:
             plan.unreviewed += 1
             continue
-        _plan_shot(plan, root, shot_id, key, json.loads(files_json), auto, verdict, rating)
+        files = [store.to_abs(f) for f in json.loads(files_json)]
+        _plan_shot(plan, root, shot_id, store.to_abs(key), files, auto, verdict, rating)
     plan.token = _token(plan)
     return plan
 
@@ -220,8 +221,13 @@ def plan_json(plan: Plan, root: Path) -> dict[str, Any]:
     }
 
 
-def _rel(root: Path) -> Callable[[Path | str], str]:
+def _rel(root: Path, store: Store | None = None) -> Callable[[Path | str], str]:
+    """A path for showing: relative to the library root when it is in the library. With ``store``, the paths given
+    are as stored (relative ones are already in the library)."""
+
     def rel(p: Path | str) -> str:
+        if store is not None:
+            p = store.to_abs(str(p))
         try:
             return Path(p).relative_to(root).as_posix()
         except ValueError:
@@ -256,12 +262,21 @@ def apply(store: Store, root: Path, plan: Plan) -> int:
     if os.path.lexists(log):  # e.g. a symlink: the log would be written where it points
         store.db.rollback()
         raise ApplyConflict(f"{log} on jo olemassa; siirrä tai nimeä se ensin")
-    store.db.execute("UPDATE applies SET log = ? WHERE id = ?", (str(log), apply_id))
+    store.db.execute("UPDATE applies SET log = ? WHERE id = ?", (store.to_rel(log), apply_id))
     store.db.executemany(
         "INSERT INTO apply_ops (apply_id, seq, kind, shot_id, src, dst, backup, new_sha256) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
-            (apply_id, seq, op.kind, op.shot_id, str(op.src), op.dst and str(op.dst), op.backup, op.new_sha256)
+            (
+                apply_id,
+                seq,
+                op.kind,
+                op.shot_id,
+                store.to_rel(op.src),
+                op.dst and store.to_rel(op.dst),
+                op.backup,
+                op.new_sha256,
+            )
             for seq, op in enumerate(plan.ops)
         ],
     )
@@ -350,7 +365,7 @@ def write_log(store: Store, root: Path, apply_id: int, path: Path | None = None)
     """The apply's log as JSON, by default at its place in the reject folder."""
     info = apply_info(store, root, apply_id)
     assert info is not None
-    rel = _rel(root)
+    rel = _rel(root, store)
     ops = store.db.execute(
         "SELECT seq, kind, shot_id, src, dst, backup, new_sha256, done FROM apply_ops WHERE apply_id = ? ORDER BY seq",
         (apply_id,),
@@ -373,7 +388,7 @@ def write_log(store: Store, root: Path, apply_id: int, path: Path | None = None)
         ],
     }
     write_atomic(
-        path or Path(store.db.execute("SELECT log FROM applies WHERE id = ?", (apply_id,)).fetchone()[0]),
+        path or Path(store.to_abs(store.db.execute("SELECT log FROM applies WHERE id = ?", (apply_id,)).fetchone()[0])),
         json.dumps(data, ensure_ascii=False, indent=1) + "\n",
     )
 
@@ -386,7 +401,7 @@ def apply_info(store: Store, root: Path, apply_id: int) -> dict[str, Any] | None
     if row is None:
         return None
     info = dict(zip(("id", "event_id", "status", "error", "started", "finished", "undone_at", "log"), row, strict=True))
-    info["log"] = _rel(root)(info["log"])
+    info["log"] = _rel(root, store)(info["log"])
     counts = store.db.execute(
         "SELECT COUNT(DISTINCT CASE WHEN kind = 'move' THEN shot_id END), SUM(kind = 'move'), SUM(kind = 'xmp_create'),"
         " SUM(kind = 'xmp_update'), COUNT(*), SUM(done) FROM apply_ops WHERE apply_id = ?",
@@ -436,6 +451,7 @@ def restore(store: Store, root: Path, apply_id: int, undone_dir: Path) -> dict[s
     if row is None:
         raise LookupError("toteutusta ei ole")
     event_id, status, error, created_dir, log = row
+    log = store.to_abs(log)
     if status == "undone":
         raise ApplyConflict("toteutus on jo palautettu")
     if store.db.execute(
@@ -449,7 +465,11 @@ def restore(store: Store, root: Path, apply_id: int, undone_dir: Path) -> dict[s
     ).fetchall()
     interrupted = status == "running" or error == INTERRUPTED
     in_flight = min((r[0] for r in rows if not r[6]), default=None) if interrupted else None
-    ops = [(*r[1:6], r[7]) for r in rows if r[6] or r[0] == in_flight]
+    ops = [
+        (kind, store.to_abs(src), dst and store.to_abs(dst), backup, new_sha, shot_id)
+        for seq, kind, src, dst, backup, new_sha, done, shot_id in rows
+        if done or seq == in_flight
+    ]
     rel = _rel(root)
 
     # a moved file is renamed, so only its folders must stay in the library; a sidecar is written through
@@ -534,11 +554,11 @@ def _move_log(store: Store, root: Path, apply_id: int, log: Path, keep_dir: Path
     try:
         dest = _free(keep_dir / log.name)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        store.db.execute("UPDATE applies SET log = ? WHERE id = ?", (str(dest), apply_id))
+        store.db.execute("UPDATE applies SET log = ? WHERE id = ?", (store.to_rel(dest), apply_id))
         write_log(store, root, apply_id, dest)
         log.unlink()
     except OSError:
-        store.db.execute("UPDATE applies SET log = ? WHERE id = ?", (str(log), apply_id))
+        store.db.execute("UPDATE applies SET log = ? WHERE id = ?", (store.to_rel(log), apply_id))
         return None
     return dest
 

@@ -20,6 +20,12 @@ case it comes back).
 
 ``applies`` and ``apply_ops`` log what the server's Toteuta did in the library, so
 Palauta karsitut can reverse it (see ``apply.py``).
+
+Paths are stored relative to the library root (``shots.key``, ``shots.files``, the paths in ``shots.sig``,
+``apply_ops.src``/``dst`` and ``applies.log``), so a moved library keeps its decisions, thresholds and apply history.
+A path outside the root (a restored apply's log in the cache folder) stays absolute. ``Store`` takes the root and
+hands out absolute paths; ``meta.root`` is the root the database was last opened with. A renamed event folder is
+recognised by its files and keeps its shots (``relink_renamed``).
 """
 
 from __future__ import annotations
@@ -30,17 +36,19 @@ import os
 import re
 import sqlite3
 import time
+from collections import Counter
 from collections.abc import Collection
 from dataclasses import fields
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from karsija.actions import REJECT_DIR
 from karsija.analysis import DEFAULT_SETTINGS, Shot
 from karsija.library import EVENT_DIR_RE, JPEG_EXT, read_exif
 
 CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -125,6 +133,10 @@ CREATE TABLE IF NOT EXISTS apply_ops (         -- logged before they are carried
     done         INTEGER NOT NULL DEFAULT 0,
     UNIQUE (apply_id, seq)
 );
+CREATE TABLE IF NOT EXISTS meta (
+    key          TEXT PRIMARY KEY,              -- 'root': the library root the database was last opened with
+    value        TEXT NOT NULL
+);
 """
 
 _METRICS = ("taken", "sharp", "sharp_global", "clip_hi", "clip_lo", "dhash", "hist", "error")
@@ -142,8 +154,78 @@ def default_db_path(root: Path) -> Path:
     return base / "karsija" / f"{digest}.sqlite"
 
 
+def stored_root(path: Path) -> str | None:
+    """The library root a database was last opened with, read without changing it: ``meta.root``, or in a database
+    from before schema 5 the part of a shot's key before its event folder. None if it does not tell."""
+    try:
+        db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "meta" in tables:
+            row = db.execute("SELECT value FROM meta WHERE key = 'root'").fetchone()
+            return row[0] if row else None
+        if {"shots", "events"} <= tables:
+            row = db.execute(
+                "SELECT s.key, e.rel_path FROM shots s JOIN events e ON e.id = s.event_id LIMIT 1"
+            ).fetchone()
+            if row and (i := row[0].rfind(f"/{row[1]}/")) >= 0:
+                return row[0][:i] or "/"
+        return None
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+
+
+def rel_path(root: Path | None, path: str | Path) -> str:
+    """``path`` relative to ``root`` as stored, or as it is when it is not under ``root`` (or there is no root)."""
+    p = Path(path)
+    if root is None or not p.is_absolute():
+        return str(path)
+    try:
+        return p.relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _folder_files(folder: Path) -> set[tuple[str, int, int]]:
+    """``(name, size, mtime)`` of the files in an event folder and in its reject folder, as signatures have them."""
+    out: set[tuple[str, int, int]] = set()
+    for d in (folder, folder / REJECT_DIR):
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_file():
+                    st = e.stat()
+                    out.add((e.name, st.st_size, int(st.st_mtime)))
+            except OSError:
+                continue
+    return out
+
+
+def _sig_files(sig: str) -> set[tuple[str, int, int]]:
+    """``(name, size, mtime)`` of the files in a signature."""
+    out: set[tuple[str, int, int]] = set()
+    for part in sig.split("|")[1:]:
+        try:
+            path, size, mtime = part.rsplit(":", 2)
+            out.add((PurePosixPath(path).name, int(size), int(mtime)))
+        except ValueError:
+            continue
+    return out
+
+
 class Store:
-    def __init__(self, path: Path | str):
+    """``root``: the library root. Paths under it are stored relative to it, and the shots and paths read come out
+    absolute. Without a root (tests, tools that read the database alone) paths are stored and read as they are."""
+
+    def __init__(self, path: Path | str, root: Path | None = None):
+        self.root = root
         # the server opens one connection per request or job thread; a connection is never shared concurrently
         self.db = sqlite3.connect(path, timeout=30, check_same_thread=False)
         self.db.execute("PRAGMA foreign_keys = ON")
@@ -158,9 +240,16 @@ class Store:
             self._upgrade_to_3()
         if version in (1, 2, 3):
             self._upgrade_to_4()
+        if version in (1, 2, 3, 4):
+            self._upgrade_to_5()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+        row = self.db.execute("SELECT value FROM meta WHERE key = 'root'").fetchone()
+        self.previous_root: str | None = row[0] if row else None  # the root the database was last opened with
+        if root is not None and self.previous_root != str(root):
+            self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?)", (str(root),))
+            self.db.commit()
 
     def _upgrade_from_1(self) -> None:
         """Schema 2 allows ``state = 'missing'``. SQLite cannot change a CHECK constraint, so the table is rebuilt."""
@@ -209,9 +298,57 @@ class Store:
                 )
         self.db.commit()
 
+    def _upgrade_to_5(self) -> None:
+        """Schema 5 stores paths relative to the library root. The root they were stored under is the part of a
+        shot's key before its event folder (the most common one, should they differ); paths under it lose it, any
+        others stay as they are. That root becomes ``meta.root``."""
+        has = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        roots: Counter[str] = Counter()
+        if {"shots", "events"} <= has:
+            for key, rel in self.db.execute("SELECT s.key, e.rel_path FROM shots s JOIN events e ON e.id = s.event_id"):
+                if (i := key.rfind(f"/{rel}/")) >= 0:
+                    roots[key[:i]] += 1
+        self.db.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        if not roots:
+            self.db.commit()
+            return
+        old = roots.most_common(1)[0][0]
+        prefix = old + "/"
+
+        def strip(p: str | None) -> str | None:
+            return p[len(prefix) :] if p and p.startswith(prefix) else p
+
+        rows = self.db.execute("SELECT id, key, files, sig FROM shots").fetchall()
+        self.db.executemany(
+            "UPDATE shots SET key = ?, files = ?, sig = ? WHERE id = ?",
+            [
+                (strip(key), json.dumps([strip(f) for f in json.loads(files)]), sig.replace("|" + prefix, "|"), i)
+                for i, key, files, sig in rows
+            ],
+        )
+        if "apply_ops" in has:
+            ops = self.db.execute("SELECT id, src, dst FROM apply_ops").fetchall()
+            self.db.executemany(
+                "UPDATE apply_ops SET src = ?, dst = ? WHERE id = ?", [(strip(s), strip(d), i) for i, s, d in ops]
+            )
+        if "applies" in has:
+            logs = self.db.execute("SELECT id, log FROM applies").fetchall()
+            self.db.executemany("UPDATE applies SET log = ? WHERE id = ?", [(strip(log), i) for i, log in logs])
+        self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?)", (old or "/",))
+        self.db.commit()
+
+    def to_rel(self, path: str | Path) -> str:
+        """A path as stored: relative to the root when it is under it."""
+        return rel_path(self.root, path)
+
+    def to_abs(self, path: str) -> str:
+        """A stored path as an absolute path (one stored absolute, or an empty one, stays as it is)."""
+        return path if self.root is None or not path else str(self.root / path)
+
     @staticmethod
-    def signature(files: list[str]) -> str:
-        """Cache key: path + size + mtime of every file of the shot.
+    def signature(files: list[str], root: Path | None = None) -> str:
+        """Cache key: path + size + mtime of every file of the shot, the path relative to ``root`` if given (as the
+        store keeps it: a moved library is not analysed again).
 
         A shot without a JPEG has its own version: its analyses (and previews) changed when RAW orientation was
         applied, while JPEG and RAW+JPEG shots, including those imported from the old cache, stay valid.
@@ -219,7 +356,7 @@ class Store:
         parts = []
         for f in files:
             st = os.stat(f)
-            parts.append(f"{f}:{st.st_size}:{int(st.st_mtime)}")
+            parts.append(f"{rel_path(root, f)}:{st.st_size}:{int(st.st_mtime)}")
         version = CACHE_VERSION if any(Path(f).suffix.lower() in JPEG_EXT for f in files) else RAW_CACHE_VERSION
         return f"v{version}|" + "|".join(sorted(parts))
 
@@ -233,6 +370,92 @@ class Store:
         row = self.db.execute("SELECT id FROM events WHERE rel_path = ?", (rel_path,)).fetchone()
         return int(row[0])
 
+    def relink_renamed(self, folders: Collection[str]) -> list[tuple[str, str]]:
+        """Carry the shots of event folders that are gone over to the folders they were renamed (or moved) to, with
+        their decisions and applies. Returns the ``(old, new)`` folders relinked.
+
+        ``folders``: the event folders on disk, relative to the root. An event with shots whose folder is no longer
+        there was renamed to a folder without shots when at least half of its files are in that folder (or in its
+        reject folder) by name, size and modification time, and no other such folder matches as well. A copy
+        leaves its original in place, so it never takes the original's shots.
+        """
+        assert self.root is not None
+        root, on_disk = self.root, set(folders)
+        for attempt in range(2):  # the second time with the write lock, so two callers cannot relink at once
+            with_shots = {
+                rel: eid
+                for eid, rel in self.db.execute(
+                    "SELECT id, rel_path FROM events e WHERE EXISTS (SELECT 1 FROM shots WHERE event_id = e.id)"
+                )
+            }
+            gone = {rel: eid for rel, eid in with_shots.items() if rel not in on_disk and not (root / rel).is_dir()}
+            new = sorted(on_disk - with_shots.keys())
+            if not gone or not new:
+                return []
+            if attempt == 0:
+                self.begin_write()
+        found = {rel: _folder_files(root / rel) for rel in new}
+        best: dict[str, list[tuple[float, str]]] = {}  # new folder -> (score, old folder) of the events it is best for
+        for old, eid in gone.items():
+            files: set[tuple[str, int, int]] = set()
+            for (sig,) in self.db.execute("SELECT sig FROM shots WHERE event_id = ?", (eid,)):
+                files |= _sig_files(sig)
+            if not files:
+                continue
+            ranked = sorted(((len(files & have) / len(files), rel) for rel, have in found.items()), reverse=True)
+            if ranked[0][0] < 0.5 or (len(ranked) > 1 and ranked[1][0] == ranked[0][0]):
+                continue  # too few files, or two folders match as well (renamed and copied): not guessed
+            best.setdefault(ranked[0][1], []).append((ranked[0][0], old))
+        out = []
+        for rel, claims in sorted(best.items()):
+            claims.sort(reverse=True)
+            if len(claims) > 1 and claims[1][0] == claims[0][0]:
+                continue  # two gone events match it as well
+            old = claims[0][1]
+            self._relink(gone[old], old, rel)
+            out.append((old, rel))
+        return out
+
+    def _relink(self, old_id: int, old: str, new: str) -> None:
+        """Move an event's shots and applies to the event of folder ``new``, their paths with them."""
+        assert self.root is not None
+        new_id = self.event_id(new)
+        old_prefix, new_prefix = self.to_rel(self.root / old) + "/", self.to_rel(self.root / new) + "/"
+
+        def move(p: str | None) -> str | None:
+            return new_prefix + p[len(old_prefix) :] if p and p.startswith(old_prefix) else p
+
+        rows = self.db.execute("SELECT id, key, files, sig FROM shots WHERE event_id = ?", (old_id,)).fetchall()
+        self.db.executemany(
+            "UPDATE shots SET event_id = ?, key = ?, files = ?, sig = ? WHERE id = ?",
+            [
+                (
+                    new_id,
+                    move(key),
+                    json.dumps([move(f) for f in json.loads(files)]),
+                    sig.replace("|" + old_prefix, "|" + new_prefix),
+                    i,
+                )
+                for i, key, files, sig in rows
+            ],
+        )
+        ops = self.db.execute(
+            "SELECT o.id, o.src, o.dst FROM apply_ops o JOIN applies a ON a.id = o.apply_id WHERE a.event_id = ?",
+            (old_id,),
+        ).fetchall()
+        self.db.executemany(
+            "UPDATE apply_ops SET src = ?, dst = ? WHERE id = ?", [(move(s), move(d), i) for i, s, d in ops]
+        )
+        logs = self.db.execute("SELECT id, log FROM applies WHERE event_id = ?", (old_id,)).fetchall()
+        self.db.executemany(
+            "UPDATE applies SET event_id = ?, log = ? WHERE id = ?", [(new_id, move(log), i) for i, log in logs]
+        )
+        self.db.execute(
+            "UPDATE events SET analysed_at = (SELECT analysed_at FROM events WHERE id = ?) WHERE id = ?",
+            (old_id, new_id),
+        )
+        self.db.execute("DELETE FROM events WHERE id = ?", (old_id,))
+
     def get(self, key: str, sig: str) -> Shot | None:
         """Return the cached analysis of a shot if its files have not changed.
 
@@ -240,23 +463,23 @@ class Store:
         """
         row = self.db.execute(
             f"SELECT {', '.join(_METRICS)}, exif, files FROM shots WHERE key = ? AND sig = ? AND error = ''",
-            (key, sig),
+            (self.to_rel(key), sig),
         ).fetchone()
         if row is None:
             return None
-        shot = self._shot(key, row)
+        shot = self._shot(self.to_rel(key), row)
         if row[-2] is None:
-            shot.exif = read_exif(key, shot.files)
-            self.db.execute("UPDATE shots SET exif = ? WHERE key = ?", (json.dumps(shot.exif), key))
+            shot.exif = read_exif(shot.key, shot.files)
+            self.db.execute("UPDATE shots SET exif = ? WHERE key = ?", (json.dumps(shot.exif), self.to_rel(key)))
         return shot
 
-    @staticmethod
-    def _shot(key: str, row: tuple[Any, ...]) -> Shot:
-        """Shot from a row of ``_METRICS + (exif, files)``."""
+    def _shot(self, key: str, row: tuple[Any, ...]) -> Shot:
+        """Shot from a stored key and a row of ``_METRICS + (exif, files)``, with absolute paths."""
         values = dict(zip((*_METRICS, "exif", "files"), row, strict=True))
         for k in _JSON | {"files"}:
             values[k] = json.loads(values[k]) if values[k] is not None else {}
-        return Shot(key=key, **values)
+        values["files"] = [self.to_abs(f) for f in values["files"]]
+        return Shot(key=self.to_abs(key), **values)
 
     def put(self, event_id: int, shot: Shot, sig: str) -> None:
         """Store the metrics of an analysed shot. User decisions on an existing row are kept."""
@@ -269,8 +492,8 @@ class Store:
                     {", ".join(f"{m} = excluded.{m}" for m in cols)}""",
             (
                 event_id,
-                shot.key,
-                json.dumps(shot.files),
+                self.to_rel(shot.key),
+                json.dumps([self.to_rel(f) for f in shot.files]),
                 sig,
                 *(json.dumps(getattr(shot, c)) if c in _JSON else getattr(shot, c) for c in cols),
             ),
@@ -282,11 +505,13 @@ class Store:
             f"SELECT key, {', '.join(_METRICS)}, exif, files FROM shots WHERE event_id = ? AND state = 'present'",
             (event_id,),
         ).fetchall()
-        return [self._shot(r[0], r[1:]) for r in rows if keys is None or r[0] in keys]
+        wanted = None if keys is None else {self.to_rel(k) for k in keys}
+        return [self._shot(r[0], r[1:]) for r in rows if wanted is None or r[0] in wanted]
 
     def mark_missing(self, event_id: int, on_disk: set[str]) -> None:
         """After scanning an event folder: shots not found are ``missing`` and lose their group and suggestion,
         missing shots that are back are ``present`` again. Moved shots are left alone."""
+        on_disk = {self.to_rel(k) for k in on_disk}
         rows = self.db.execute(
             "SELECT key, state FROM shots WHERE event_id = ? AND state IN ('present', 'missing')", (event_id,)
         ).fetchall()
@@ -303,7 +528,7 @@ class Store:
         """Store group and automatic verdict of judged shots. Shots in no group (errors) get ``group_id`` NULL."""
         self.db.executemany(
             "UPDATE shots SET group_id = ?, auto_verdict = ?, reason = ? WHERE key = ?",
-            [(s.group if s.group >= 0 else None, s.verdict, s.reason, s.key) for s in shots],
+            [(s.group if s.group >= 0 else None, s.verdict, s.reason, self.to_rel(s.key)) for s in shots],
         )
 
     def analysed_events(self) -> list[int]:
@@ -315,7 +540,7 @@ class Store:
 
     def mark_moved(self, keys: list[str]) -> None:
         """Record that the files of these shots were moved into the reject folder."""
-        self.db.executemany("UPDATE shots SET state = 'moved' WHERE key = ?", [(k,) for k in keys])
+        self.db.executemany("UPDATE shots SET state = 'moved' WHERE key = ?", [(self.to_rel(k),) for k in keys])
 
     def import_legacy_cache(self, path: Path, root: Path) -> int:
         """Copy analyses from the old ``cache.sqlite`` of karsija.py. Returns the number of shots imported.
@@ -338,8 +563,10 @@ class Store:
             if len(rel.parts) != 2 or not re.fullmatch(r"\d{4}", rel.parts[0]) or not EVENT_DIR_RE.match(rel.parts[1]):
                 continue
             shot = Shot(**{k: v for k, v in json.loads(data).items() if k in names})
-            if self.db.execute("SELECT 1 FROM shots WHERE key = ?", (key,)).fetchone():
+            if self.db.execute("SELECT 1 FROM shots WHERE key = ?", (self.to_rel(key),)).fetchone():
                 continue
+            if self.root is not None:  # its signatures have absolute paths
+                sig = sig.replace(f"|{str(self.root).rstrip('/')}/", "|")
             self.put(self.event_id(rel.as_posix()), shot, sig)
             imported += 1
         return imported

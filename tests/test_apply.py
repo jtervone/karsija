@@ -64,7 +64,7 @@ class Lib:
     undone: Path
 
     def shot_id(self, name: str) -> int:
-        return int(self.store.db.execute("SELECT id FROM shots WHERE key = ?", (str(self.event / name),)).fetchone()[0])
+        return int(self.store.db.execute("SELECT id FROM shots WHERE key = ?", (f"{EVENT}/{name}",)).fetchone()[0])
 
     def states(self) -> dict[str, str]:
         return {Path(k).name: s for k, s in self.store.db.execute("SELECT key, state FROM shots")}
@@ -77,14 +77,15 @@ def lib(tmp_path: Path) -> Iterator[Lib]:
     event.mkdir(parents=True)
     for name, content in FILES.items():
         (event / name).write_bytes(content)
-    store = Store(tmp_path / "state.sqlite")
+    store = Store(tmp_path / "state.sqlite", root)
     event_id = store.event_id(EVENT)
     for primary, files in collect_shots(event):
         store.put(event_id, Shot(key=primary, files=files), "sig")
     store.db.execute("UPDATE shots SET auto_verdict = 'keep', group_id = 0")
     for name, (verdict, rating) in DECISIONS.items():
         store.db.execute(
-            "UPDATE shots SET user_verdict = ?, rating = ? WHERE key = ?", (verdict, rating, str(event / name))
+            "UPDATE shots SET user_verdict = ?, rating = ? WHERE key = ?",
+            (verdict, rating, f"{EVENT}/{name}"),
         )
     store.commit()
     yield Lib(root, event, store, event_id, tmp_path / "undone")
@@ -281,7 +282,7 @@ def test_restore_refuses_when_a_file_is_back_and_moved_at_once(lib: Lib) -> None
 
 def test_the_newest_apply_is_restored_first(lib: Lib) -> None:
     first = applies.apply(lib.store, lib.root, plan(lib))
-    lib.store.db.execute("UPDATE shots SET user_verdict = 'reject' WHERE key = ?", (str(lib.event / "b.jpg"),))
+    lib.store.db.execute("UPDATE shots SET user_verdict = 'reject' WHERE key = ?", (f"{EVENT}/b.jpg",))
     second = applies.apply(lib.store, lib.root, plan(lib))
     with pytest.raises(applies.ApplyConflict, match="uudempi"):
         applies.restore(lib.store, lib.root, first, lib.undone)
@@ -339,7 +340,7 @@ def test_an_apply_cut_short_by_a_crash_can_be_restored(lib: Lib, monkeypatch: py
     lib.store.db.rollback()
     lib.store.close()
     # the next server run
-    lib.store = Store(lib.root.parent / "state.sqlite")
+    lib.store = Store(lib.root.parent / "state.sqlite", lib.root)
     ((apply_id, status),) = lib.store.db.execute("SELECT id, status FROM applies").fetchall()
     assert status == "running"
     applies.fail_interrupted(lib.store)

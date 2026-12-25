@@ -616,8 +616,8 @@ def test_decisions_get_through_while_an_analysis_scans(own: Server, monkeypatch:
 def _short_timeout(init: Any) -> Any:
     """Store.__init__ with a 1 s lock timeout, so a held lock fails the test quickly instead of after 30 s."""
 
-    def wrapped(self: Store, path: Path | str) -> None:
-        init(self, path)
+    def wrapped(self: Store, path: Path | str, root: Path | None = None) -> None:
+        init(self, path, root)
         self.db.execute("PRAGMA busy_timeout = 1000")
 
     return wrapped
@@ -644,7 +644,7 @@ def test_analysis_writes_previews(server: Server) -> None:
     cache: previews.PreviewCache = server.app.state.previews
     for name in ("sharp.jpg", "DSC_0100.NEF"):
         files = [str(server.root.resolve() / f) for f in server.shots()[name]["files"]]
-        sig = Store.signature(files)
+        sig = Store.signature(files, server.root.resolve())
         assert all(previews.preview_path(cache.cache_dir, sig, size).is_file() for size in previews.SIZES), name
 
 

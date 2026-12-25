@@ -367,3 +367,79 @@ def test_settings_cleared_back_to_default(tmp_path: Path) -> None:
     store.set_settings({"gap": None})
     assert store.get_settings() == {"hamming": 20}
     assert store.settings() == {**DEFAULT_SETTINGS, "hamming": 20}
+
+
+def test_upgrade_to_5_stores_paths_relative_to_the_root(tmp_path: Path) -> None:
+    """A schema 4 database has absolute paths: after the upgrade they are relative, so the moved library is found."""
+    old = tmp_path / "old"
+    event = old / "2025" / "2025-06-01-x"
+    event.mkdir(parents=True)
+    path = tmp_path / "karsija.sqlite"
+    store = Store(path)  # without a root, paths are stored as they are given: absolute, as schema 4 had them
+    event_id = store.event_id("2025/2025-06-01-x")
+    shot = make_shot(event / "a.jpg")
+    store.put(event_id, shot, Store.signature(shot.files))
+    store.db.execute("UPDATE shots SET user_verdict = 'reject'")
+    rejects = event / "_karsitut"
+    outside = tmp_path / "undone" / "2" / "karsija-apply-2.json"
+    store.db.execute(
+        "INSERT INTO applies (event_id, status, log, started) VALUES (?, 'done', ?, 0), (?, 'undone', ?, 0)",
+        (event_id, str(rejects / "karsija-apply-1.json"), event_id, str(outside)),
+    )
+    store.db.execute(
+        "INSERT INTO apply_ops (apply_id, seq, kind, shot_id, src, dst) VALUES (1, 0, 'move', 1, ?, ?)",
+        (shot.key, str(rejects / "a.jpg")),
+    )
+    store.set_settings({"gap": 1.5})
+    store.db.execute("DROP TABLE meta")
+    store.db.execute("PRAGMA user_version = 4")
+    store.commit()
+    store.close()
+
+    new = tmp_path / "new"
+    old.rename(new)
+    store = Store(path, new)
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    assert store.previous_root == str(old)
+    assert store.db.execute("SELECT value FROM meta WHERE key = 'root'").fetchone() == (str(new),)
+    key, files, sig = store.db.execute("SELECT key, files, sig FROM shots").fetchone()
+    assert (key, json.loads(files)) == ("2025/2025-06-01-x/a.jpg", ["2025/2025-06-01-x/a.jpg"])
+    moved = str(new / "2025" / "2025-06-01-x" / "a.jpg")
+    assert sig == Store.signature([moved], new)
+    hit = store.get(moved, Store.signature([moved], new))  # not analysed again after the move
+    assert hit is not None and hit.key == moved and hit.files == [moved] and hit.sharp == 42.0
+    assert store.db.execute("SELECT src, dst FROM apply_ops").fetchone() == (
+        "2025/2025-06-01-x/a.jpg",
+        "2025/2025-06-01-x/_karsitut/a.jpg",
+    )
+    assert store.db.execute("SELECT log FROM applies ORDER BY id").fetchall() == [
+        ("2025/2025-06-01-x/_karsitut/karsija-apply-1.json",),
+        (str(outside),),  # outside the library: stays absolute
+    ]
+    assert store.db.execute("SELECT user_verdict FROM shots").fetchone() == ("reject",)
+    assert store.get_settings() == {"gap": 1.5}
+    store.close()
+
+
+def test_store_with_a_root_keeps_paths_relative(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    (root / "2025" / "2025-06-01-x").mkdir(parents=True)
+    shot = make_shot(root / "2025" / "2025-06-01-x" / "a.jpg")
+    store = Store(tmp_path / "karsija.sqlite", root)
+    event_id = store.event_id("2025/2025-06-01-x")
+    store.put(event_id, shot, Store.signature(shot.files, root))
+    assert store.db.execute("SELECT key, files FROM shots").fetchone() == (
+        "2025/2025-06-01-x/a.jpg",
+        '["2025/2025-06-01-x/a.jpg"]',
+    )
+    (got,) = store.event_shots(event_id, {shot.key})
+    assert (got.key, got.files) == (shot.key, shot.files)
+    shot.verdict, shot.group = "blurry", 0
+    store.save_verdicts([shot])
+    store.mark_missing(event_id, set())
+    assert store.db.execute("SELECT auto_verdict, state FROM shots").fetchone() == (None, "missing")
+    store.mark_missing(event_id, {shot.key})
+    store.mark_moved([shot.key])
+    assert store.db.execute("SELECT state FROM shots").fetchone() == ("moved",)
+    assert store.to_abs("/elsewhere/x.json") == "/elsewhere/x.json"
+    assert store.to_rel("/elsewhere/x.json") == "/elsewhere/x.json"
