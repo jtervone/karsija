@@ -10,6 +10,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+import pillow_heif
 from PIL import Image
 
 try:
@@ -17,7 +18,13 @@ try:
 except ImportError:  # RAW support is optional
     rawpy = None  # type: ignore[assignment]
 
+# Pillow reads HEIC through pillow-heif's opener. Registered on import, so every process that loads images (the
+# server, the CLI and the spawned analysis workers, which import this module) has it. The image is decoded upright
+# (the HEIF's own rotation applied) and its EXIF orientation is reset to 1, so it is not turned twice.
+pillow_heif.register_heif_opener()
+
 JPEG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic"}
+HEIC_EXT = {".heic"}
 RAW_EXT = {".nef", ".nrw", ".cr2", ".cr3", ".arw", ".dng", ".orf", ".rw2", ".raf", ".pef", ".srw"}
 EVENT_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
 ANALYSIS_EDGE = 1024  # long edge used for all measurements
@@ -67,6 +74,14 @@ def open_image(path: Path, draft: int | None = None) -> Image.Image:
             pil.draft("RGB", (draft, draft))
         pil.load()
     return pil
+
+
+def source_file(primary: str, files: list[str]) -> Path:
+    """The file a shot is analysed and previewed from: a JPEG (or PNG, TIFF, WebP) if it has one, then a HEIC, else
+    the primary (RAW) file. A camera that saves both HEIC and JPEG gets the JPEG, which every tool reads."""
+    images = [f for f in files if Path(f).suffix.lower() in JPEG_EXT]
+    images.sort(key=lambda f: Path(f).suffix.lower() in HEIC_EXT)  # stable: keeps the order within each kind
+    return Path(images[0]) if images else Path(primary)
 
 
 def load_image(path: Path) -> tuple[np.ndarray, Image.Image | None]:
@@ -156,7 +171,7 @@ def exif_metadata(pil: Image.Image | None) -> dict[str, Any]:
 
 def read_exif(primary: str, files: list[str]) -> dict[str, Any]:
     """EXIF metadata of a shot without analysing it, read from the same file the analysis uses."""
-    src = Path(next((f for f in files if Path(f).suffix.lower() in JPEG_EXT), primary))
+    src = source_file(primary, files)
     try:
         if src.suffix.lower() in RAW_EXT:
             _, pil = load_image(src)
