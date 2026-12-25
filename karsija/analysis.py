@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -9,7 +11,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-from karsija import previews
+from karsija import faces, previews
 from karsija.library import capture_time, exif_metadata, load_image
 
 GRID = 8  # sharpness tiles per axis
@@ -41,10 +43,13 @@ class Shot:
     hist: list[float] = field(default_factory=list)
     error: str = ""
     exif: dict[str, Any] = field(default_factory=dict)  # see library.exif_metadata
+    faces: int = -1  # main faces found (see faces.detect); -1 = not looked for (no face model)
+    face_sharp: float = 0.0  # mean sharpness of those faces
     # filled in by analysis
     group: int = -1
     verdict: str = ""  # best | keep | similar | blurry | error
     reason: str = ""
+    face_rank: str = ""  # its group was ranked by face sharpness: "agreed" (same best as by frame) or "decided"
 
 
 # --------------------------------------------------------------------------- #
@@ -58,7 +63,13 @@ _DIR_KERNELS = [
 ]
 
 
-def sharpness(gray: np.ndarray) -> tuple[float, float]:
+def directional_energy(gray: np.ndarray) -> list[np.ndarray]:
+    """Squared second derivative of the image in each of the four directions of ``_DIR_KERNELS``."""
+    g32 = gray.astype(np.float32)
+    return [cv2.filter2D(g32, -1, k) ** 2 for k in _DIR_KERNELS]
+
+
+def sharpness(gray: np.ndarray, dirs: list[np.ndarray] | None = None) -> tuple[float, float]:
     """
     Focus-region sharpness.
 
@@ -71,8 +82,8 @@ def sharpness(gray: np.ndarray) -> tuple[float, float]:
     depth-of-field shot with a sharp subject scores high even though most of
     the frame is soft, while a missed-focus or shaken frame has no sharp tiles.
     """
-    g32 = gray.astype(np.float32)
-    dirs = [cv2.filter2D(g32, -1, k) ** 2 for k in _DIR_KERNELS]
+    if dirs is None:
+        dirs = directional_energy(gray)
     h, w = gray.shape
     th, tw = h // GRID, w // GRID
     scores = []
@@ -89,6 +100,13 @@ def sharpness(gray: np.ndarray) -> tuple[float, float]:
     scores.sort(reverse=True)
     top = scores[: max(2, len(scores) // 10)]
     return float(np.mean(top)), global_score
+
+
+def face_sharpness(dirs: list[np.ndarray], boxes: list[faces.Box]) -> float:
+    """Mean sharpness of the faces, each measured over its box like a tile (weakest direction), 0 without faces."""
+    if not boxes:
+        return 0.0
+    return float(np.mean([min(float(d[y : y + h, x : x + w].mean()) for d in dirs) for x, y, w, h in boxes]))
 
 
 def dhash(gray: np.ndarray, size: int = 16) -> str:
@@ -115,8 +133,14 @@ def hist_similarity(a: list[float], b: list[float]) -> float:
     return float(cv2.compareHist(np.asarray(a, dtype=np.float32), np.asarray(b, dtype=np.float32), cv2.HISTCMP_CORREL))
 
 
-def analyse_file(primary: str, files: list[str], preview: tuple[Path, str] | None = None) -> Shot:
-    """Metrics of one shot. ``preview``: ``(cache dir, signature)``, also write its previews from the decoded image."""
+def analyse_file(
+    primary: str,
+    files: list[str],
+    preview: tuple[Path, str] | None = None,
+    timings: dict[str, float] | None = None,
+) -> Shot:
+    """Metrics of one shot. ``preview``: ``(cache dir, signature)``, also write its previews from the decoded image.
+    ``timings``: gets the seconds face detection took, as ``faces``."""
     shot = Shot(key=primary, files=files)
     try:
         # Prefer an out-of-camera JPEG for analysis if one exists (faster, full res)
@@ -130,7 +154,14 @@ def analyse_file(primary: str, files: list[str], preview: tuple[Path, str] | Non
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         shot.taken = capture_time(src, pil)
         shot.exif = exif_metadata(pil)
-        shot.sharp, shot.sharp_global = sharpness(gray)
+        dirs = directional_energy(gray)
+        shot.sharp, shot.sharp_global = sharpness(gray, dirs)
+        t0 = time.perf_counter()
+        boxes = faces.detect(bgr)
+        if boxes is not None:
+            shot.faces, shot.face_sharp = len(boxes), face_sharpness(dirs, boxes)
+        if timings is not None:
+            timings["faces"] = time.perf_counter() - t0
         shot.clip_hi = float((gray >= 250).mean())
         shot.clip_lo = float((gray <= 5).mean())
         shot.dhash = dhash(gray)
@@ -186,10 +217,13 @@ def judge(shots: list[Shot], abs_blur: float, rel_blur: float, sim_keep: float) 
         groups.setdefault(s.group, []).append(s)
 
     for members in groups.values():
-        members.sort(key=lambda s: (s.sharp, -(s.clip_hi + s.clip_lo)), reverse=True)
+        rank_by_face(members, abs_blur, rel_blur, median)
         best = members[0]
+        by_face = bool(best.face_rank)
+        score = (lambda s: s.face_sharp) if by_face else (lambda s: s.sharp)
+        top = score(best) or 1.0
         for s in members:
-            blurry = s.sharp < abs_blur or s.sharp < rel_blur * median
+            blurry = is_blurry(s, abs_blur, rel_blur, median)
             if s is best:
                 if blurry:
                     s.verdict = "blurry"
@@ -197,13 +231,55 @@ def judge(shots: list[Shot], abs_blur: float, rel_blur: float, sim_keep: float) 
                 else:
                     s.verdict = "best" if len(members) > 1 else "keep"
                     s.reason = f"{len(members)} samankaltaista" if len(members) > 1 else ""
+                    if best.face_rank == "decided":
+                        s.reason += ", kasvot ratkaisivat"
+                    elif by_face:
+                        s.reason += ", myös kasvot terävimmät"
             elif blurry:
                 s.verdict = "blurry"
                 s.reason = f"terävyys {s.sharp:.0f} (kansion mediaani {median:.0f})"
-            elif sim_keep and s.sharp >= sim_keep * best.sharp:
+            elif sim_keep and score(s) >= sim_keep * score(best):
                 # nearly as good as the best – keep for a human to decide
                 s.verdict = "keep"
-                s.reason = f"lähes yhtä terävä kuin ryhmän paras ({s.sharp / best.sharp:.0%})"
+                what = (
+                    "kasvot lähes yhtä terävät kuin ryhmän parhaalla"
+                    if by_face
+                    else "lähes yhtä terävä kuin ryhmän paras"
+                )
+                s.reason = f"{what} ({score(s) / top:.0%})"
             else:
                 s.verdict = "similar"
-                s.reason = f"ryhmän paras on terävämpi ({s.sharp / best.sharp:.0%} parhaasta)"
+                what = "ryhmän parhaan kasvot ovat terävämmät" if by_face else "ryhmän paras on terävämpi"
+                s.reason = f"{what} ({score(s) / top:.0%} parhaasta)"
+
+
+def is_blurry(s: Shot, abs_blur: float, rel_blur: float, median: float) -> bool:
+    """Blurry by the sharpness of the whole frame, faces or not (the thresholds are calibrated on it)."""
+    return s.sharp < abs_blur or s.sharp < rel_blur * median
+
+
+def rank_by_face(members: list[Shot], abs_blur: float, rel_blur: float, median: float) -> None:
+    """Sort a group best first and set its ``face_rank``.
+
+    Without faces the best is the sharpest frame (fewest clipped pixels on a tie). When every shot of a group of
+    more than one has a face, the best is the one whose faces are sharpest, among the shots that are not blurry if
+    any is not: a portrait with a sharp background and a soft face no longer wins. ``face_rank`` tells whether the
+    faces picked another best than the frame would have (``decided``) or the same one (``agreed``).
+    """
+
+    def order(metric: Callable[[Shot], float]) -> list[Shot]:
+        return sorted(
+            members,
+            key=lambda s: (not is_blurry(s, abs_blur, rel_blur, median), metric(s), -(s.clip_hi + s.clip_lo)),
+            reverse=True,
+        )
+
+    by_frame = order(lambda s: s.sharp)
+    rank = ""
+    ranked = by_frame
+    if len(members) > 1 and all(s.faces > 0 for s in members):
+        ranked = order(lambda s: s.face_sharp)
+        rank = "agreed" if ranked[0] is by_frame[0] else "decided"
+    members[:] = ranked
+    for s in members:
+        s.face_rank = rank

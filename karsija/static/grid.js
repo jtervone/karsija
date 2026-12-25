@@ -12,6 +12,14 @@ export function DecisionBadge({ decided }) {
     ${decided === 'keep' ? '✓' : '✕'}</span>`;
 }
 
+/** Why a face marker shows: the faces' sharpness picked another best for the group than the whole frame would. */
+export const FACE_DECIDED = 'kasvojen terävyys ratkaisi ryhmän parhaan';
+
+/** The face marker of a shot whose group's best its faces decided, or nothing. */
+export function FaceMark({ shot }) {
+  return shot.face_rank === 'decided' ? html`<span class="face" title=${FACE_DECIDED}>☺</span>` : null;
+}
+
 export function stars(rating) {
   return rating === 0 ? '☆' : '★'.repeat(rating);
 }
@@ -56,7 +64,7 @@ class Card extends Component {
       </div>
       <figcaption>
         <div class="line">
-          <span class="auto">${VERDICTS[auto] ?? 'ei arviota'}${suggestion && html` → ${DECISIONS[suggestion]}`}</span>
+          <span class="auto">${VERDICTS[auto] ?? 'ei arviota'}${suggestion && html` → ${DECISIONS[suggestion]}`}<${FaceMark} shot=${shot} /></span>
           ${!shot.error && html`<span class="sharp" title="terävyys${ratio != null ? ' ja osuus ryhmän terävimmästä' : ''}">
             ${Math.round(shot.sharp)}${ratio != null && ratio < 1 ? ` · ${Math.round(ratio * 100)} %` : ''}</span>`}
         </div>
