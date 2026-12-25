@@ -668,18 +668,21 @@ def create_app(
     def decide(shot_id: int, body: DecisionRequest, store: Db) -> dict[str, Any]:
         if not body.model_fields_set:
             raise HTTPException(422, "anna user_verdict tai rating")
-        if store.db.execute("SELECT 1 FROM shots WHERE id = ?", (shot_id,)).fetchone() is None:
+        store.begin_write()
+        prev = store.db.execute("SELECT user_verdict, rating FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        if prev is None:
             raise HTTPException(404, "kuvaa ei ole")
+        prev_verdict, prev_rating = prev
         fields = body.model_fields_set
-        batch = store.decide(
-            [
-                (
-                    shot_id,
-                    body.user_verdict if "user_verdict" in fields else UNSET,
-                    body.rating if "rating" in fields else UNSET,
-                )
-            ]
-        )
+        verdict = body.user_verdict if "user_verdict" in fields else UNSET
+        rating = body.rating if "rating" in fields else UNSET
+        if verdict is UNSET and "rating" in fields and body.rating:
+            verdict = "keep"  # 1-5 stars keep the shot, in the same batch, so one undo takes back both
+        new_verdict = prev_verdict if verdict is UNSET else verdict
+        new_rating = prev_rating if rating is UNSET else rating
+        if new_verdict is None and new_rating:
+            raise HTTPException(422, "tähdet vaativat päätöksen: anna myös user_verdict tai poista tähdet")
+        batch = store.decide([(shot_id, verdict, rating)])
         return {"batch": batch, "shots": shots_by_id(store, [shot_id])}
 
     @app.post("/api/groups/{event_id}/{group_id}/accept")

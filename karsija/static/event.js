@@ -4,7 +4,7 @@ import { Compare, MAX_PANES, bestFirst, comparable, comparableGroup, stepWithin 
 import { Grid, groupBest } from './grid.js';
 import { ShortcutHelp, useKeys } from './keys.js';
 import { Loupe } from './loupe.js';
-import { CANDIDATE, Order, filterGroups, useReview } from './review.js';
+import { CANDIDATE, Order, filterGroups, rateFields, useReview } from './review.js';
 import { SettingsPanel } from './settings.js';
 import { fmt, html, preload, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from './ui.js';
 
@@ -250,7 +250,7 @@ export function EventView({ route, version: jobsVersion }) {
         break;
       case 'keep': review.decide(current, { user_verdict: 'keep' }); break;
       case 'reject': review.decide(current, { user_verdict: 'reject' }); break;
-      case 'rate': review.decide(current, { rating: action.stars }); break;
+      case 'rate': review.decide(current, rateFields(action.stars)); break;
       case 'reset': review.decide(current, { user_verdict: null, rating: null }); break;
       case 'accept': {
         const group = order.group(current);

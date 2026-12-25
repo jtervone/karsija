@@ -219,6 +219,36 @@ def test_upgrade_from_schema_1_without_jobs(tmp_path: Path) -> None:
     assert Store(path).db.execute("SELECT analysed_at FROM events").fetchall() == [(0,)]
 
 
+def test_upgrade_to_schema_4_keeps_starred_shots(tmp_path: Path) -> None:
+    """Stars given before they implied a keep: the shot, and the same state on the undo stack, become keeps."""
+    path = tmp_path / "karsija.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA + "PRAGMA user_version = 3;")
+    db.execute("INSERT INTO events (rel_path, year, name) VALUES ('2025/2025-06-01-test', 2025, '2025-06-01-test')")
+    rows = [("/a.jpg", None, 4), ("/b.jpg", None, 0), ("/c.jpg", "reject", 2), ("/d.jpg", None, None)]
+    db.executemany(
+        "INSERT INTO shots (event_id, key, files, sig, user_verdict, rating) VALUES (1, ?, '[]', 's', ?, ?)", rows
+    )
+    db.execute(
+        "INSERT INTO decisions (shot_id, prev_user_verdict, prev_rating, new_user_verdict, new_rating, batch, ts) "
+        "VALUES (1, NULL, NULL, NULL, 4, 1, 0), (2, NULL, 3, NULL, 0, 2, 0)"
+    )
+    db.commit()
+    db.close()
+
+    store = Store(path)
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    assert store.db.execute("SELECT key, user_verdict, rating FROM shots ORDER BY id").fetchall() == [
+        ("/a.jpg", "keep", 4),
+        ("/b.jpg", None, 0),
+        ("/c.jpg", "reject", 2),
+        ("/d.jpg", None, None),
+    ]
+    assert store.db.execute(
+        "SELECT prev_user_verdict, prev_rating, new_user_verdict, new_rating FROM decisions ORDER BY id"
+    ).fetchall() == [(None, None, "keep", 4), ("keep", 3, None, 0)]
+
+
 def test_upgrade_from_schema_2(tmp_path: Path) -> None:
     path = tmp_path / "karsija.sqlite"
     db = sqlite3.connect(path)

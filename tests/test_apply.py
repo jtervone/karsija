@@ -513,6 +513,25 @@ def test_api_undo_does_not_reach_past_an_apply(lib: Lib, client: TestClient) -> 
     assert row == ("reject", "moved")
 
 
+def test_api_stars_alone_keep_the_shot_through_space_and_apply(lib: Lib, client: TestClient) -> None:
+    """Stars on a shot judged similar, then Space: the shot is kept and Toteuta writes its stars (issue #27)."""
+    d_id = lib.shot_id("d.jpg")
+    lib.store.db.execute("UPDATE shots SET auto_verdict = 'similar' WHERE id = ?", (d_id,))
+    lib.store.commit()
+    assert client.patch(f"/api/shots/{d_id}", json={"rating": 4}).status_code == 200
+    accepted = post(client, f"/api/groups/{lib.event_id}/0/accept").json()
+    assert d_id not in {s["id"] for s in accepted["shots"]}
+    data = client.get(f"/api/events/{lib.event_id}/apply-plan").json()
+    assert data["unreviewed"] == 0
+    assert f"{EVENT}/d.xmp" in data["xmp_update"]
+    assert all(m["shot_id"] != d_id for m in data["move"])
+    assert (
+        post(client, f"/api/events/{lib.event_id}/apply", {"confirm_token": data["confirm_token"]}).status_code == 200
+    )
+    assert (lib.event / "d.jpg").exists()
+    assert xmp(lib.event / "d.xmp")[0] == "4"
+
+
 def test_api_stale_token_is_rejected(lib: Lib, client: TestClient, tmp_path: Path) -> None:
     token = client.get(f"/api/events/{lib.event_id}/apply-plan").json()["confirm_token"]
     resp = client.patch(f"/api/shots/{lib.shot_id('b.jpg')}", json={"user_verdict": "reject"})

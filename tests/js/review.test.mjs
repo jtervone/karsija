@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { keyAction } from '../../karsija/static/keys.js';
-import { Order, eventGroups, filterGroups, reduce } from '../../karsija/static/review.js';
+import { Order, eventGroups, filterGroups, rateFields, reduce } from '../../karsija/static/review.js';
 
 const shot = (id, group, auto, decided = null) => ({ id, group_id: group, auto_verdict: auto, user_verdict: decided });
 // group 1: 1 best, 2 similar (kept), 3 blurry; 4 alone; 5 and 6 could not be analysed (no group)
@@ -101,4 +101,10 @@ test('refused writes are counted until dismissed', () => {
   state = reduce(state, { type: 'failed', op, message: 'b' });
   assert.deepEqual(state.failure, { text: 'b', count: 2 });
   assert.equal(reduce(state, { type: 'dismiss' }).failure, null);
+});
+
+test('1–5 stars also keep the shot, 0 only takes the stars off', () => {
+  assert.deepEqual(rateFields(4), { user_verdict: 'keep', rating: 4 });
+  assert.deepEqual(rateFields(1), { user_verdict: 'keep', rating: 1 });
+  assert.deepEqual(rateFields(0), { rating: 0 });
 });
