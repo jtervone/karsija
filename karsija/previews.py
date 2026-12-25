@@ -2,8 +2,8 @@
 
 ``<cache dir>/<first 32 hex of sha256(signature)>-<size>.jpg``. The signature (``Store.signature``) changes with
 the path, size or mtime of any file of the shot, so a changed file gets a new preview; old ones are left behind.
-A shot is previewed from its JPEG when it has one (RAW+JPEG pair), otherwise from the RAW's embedded preview, the
-same file the analysis reads.
+A shot is previewed from the same file the analysis reads (``library.source_file``): its JPEG when it has one
+(RAW+JPEG pair), then its HEIC, otherwise the RAW's embedded preview.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from karsija.library import JPEG_EXT, RawpyMissing, open_image
+from karsija.library import RawpyMissing, open_image, source_file
 
 SIZES = {"grid": 400, "full": 2560}  # long edge in pixels
 QUALITY = {"grid": 80, "full": 88}
@@ -46,11 +46,6 @@ def default_cache_dir() -> Path:
     """``$XDG_CACHE_HOME/karsija/previews``, by default ``~/.cache/karsija/previews``."""
     base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return base / "karsija" / "previews"
-
-
-def source_file(primary: str, files: list[str]) -> Path:
-    """The file a shot is previewed from: its JPEG if it has one, else the primary (RAW) file."""
-    return Path(next((f for f in files if Path(f).suffix.lower() in JPEG_EXT), primary))
 
 
 def preview_path(cache_dir: Path, sig: str, size: str) -> Path:

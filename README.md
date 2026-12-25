@@ -17,7 +17,10 @@ uv tool install .       # installs the `karsija` command
 uv sync                 # or, in a development checkout; then run it as `uv run karsija …`
 ```
 
-Dependencies: numpy, opencv-python-headless, pillow, rawpy, fastapi and uvicorn, all installed by uv.
+Dependencies: numpy, opencv-python-headless, pillow, pillow-heif, rawpy, fastapi and uvicorn, all installed by uv.
+
+HEIC files are read with [pillow-heif](https://github.com/bigcat88/pillow_heif) (libheif), upright and with their
+EXIF. A shot saved as both HEIC and JPEG is analysed and previewed from the JPEG.
 
 RAW files are read with [rawpy](https://github.com/letmaik/rawpy) (LibRaw), a required dependency with wheels for
 the common platforms; where it has none, the install fails. If rawpy is installed but cannot be imported (e.g. a
@@ -40,8 +43,9 @@ and its preview fails with `RAW-kuvan esikatselu vaatii rawpy-paketin`.
 
 Year folders are named with four digits, event folders start with `YYYY-MM-DD`; anything after that is the event's
 name. Other folders are ignored, and only the files directly in an event folder count (so `_karsitut/` is not
-reviewed again). Files with the same stem form one shot, with the RAW as its primary file. Recognised formats: JPEG,
-PNG, TIFF, WebP, HEIC and the RAW formats NEF, NRW, CR2, CR3, ARW, DNG, ORF, RW2, RAF, PEF and SRW.
+reviewed again). Files with the same stem form one shot, with the RAW as its primary file; it is analysed and
+previewed from its JPEG (or PNG, TIFF, WebP) if it has one, then its HEIC, else the RAW's embedded preview. Recognised
+formats: JPEG, PNG, TIFF, WebP, HEIC and the RAW formats NEF, NRW, CR2, CR3, ARW, DNG, ORF, RW2, RAF, PEF and SRW.
 
 ## Usage
 

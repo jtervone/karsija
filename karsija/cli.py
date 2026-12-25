@@ -21,7 +21,7 @@ import cv2
 
 from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError, move_rejects, xmp_set, xmp_values
 from karsija.analysis import Shot, analyse_file, group_shots, judge
-from karsija.library import JPEG_EXT, collect_shots, find_event_dirs, load_image
+from karsija.library import collect_shots, find_event_dirs, load_image, source_file
 from karsija.previews import default_cache_dir
 from karsija.store import Store, default_db_path
 
@@ -34,8 +34,7 @@ def make_thumb(shot: Shot, out_dir: Path) -> str:
     dest = out_dir / name
     if not dest.exists():
         try:
-            src = next((f for f in shot.files if Path(f).suffix.lower() in JPEG_EXT), shot.key)
-            bgr, _ = load_image(Path(src))
+            bgr, _ = load_image(source_file(shot.key, shot.files))
             h, w = bgr.shape[:2]
             s = 360 / max(h, w)
             bgr = cv2.resize(bgr, (int(w * s), int(h * s)), interpolation=cv2.INTER_AREA)
@@ -105,7 +104,7 @@ body.hide-keep .card.keep, body.hide-best .card.best{{display:none}}
             parts.append(f'<div class="group{multi}">')
             for s in members:
                 t = thumb_of.get(s.key, "")
-                full = Path(next((f for f in s.files if Path(f).suffix.lower() in JPEG_EXT), s.key)).as_uri()
+                full = source_file(s.key, s.files).as_uri()
                 img = f'<a href="{full}" target="_blank"><img src="{t}" loading="lazy"></a>' if t else ""
                 parts.append(
                     f'<div class="card {s.verdict}">{img}<div class="meta">'

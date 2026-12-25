@@ -9,6 +9,7 @@ dependencies = [
     "numpy>=1.26",
     "opencv-python-headless>=4.9",
     "pillow>=10.1",
+    "pillow-heif>=0.18",
     "rawpy>=0.19",
     "uvicorn>=0.30",
 ]
