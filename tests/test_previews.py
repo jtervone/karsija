@@ -242,3 +242,87 @@ def test_concurrent_requests_make_the_preview_once(tmp_path: Path, monkeypatch: 
         t.join()
     assert made == ["full"] and len(set(results)) == 1 and len(results) == 8
     assert [p.name for p in (tmp_path / "cache").iterdir()] == [results[0].name]  # no temporary files left
+
+
+# --------------------------------------------------------------------------- #
+# Full resolution (100 % zoom)
+# --------------------------------------------------------------------------- #
+def test_original_of_an_upright_jpeg_is_the_file(tmp_path: Path) -> None:
+    src = tmp_path / "a.jpg"
+    Image.fromarray(np.stack([texture(1, 3000, 200)] * 3, axis=-1)).save(src, "JPEG")
+    cache = PreviewCache(tmp_path / "cache")
+    assert cache.get(str(src), [str(src)], "sig", previews.ORIGINAL) == src
+    assert previews.original_size(str(src), [str(src)]) == (3000, 200)
+    assert not (tmp_path / "cache").exists()  # nothing decoded or cached
+
+
+@pytest.mark.parametrize("orientation", [6, 8, 3])
+def test_original_of_a_turned_jpeg_is_upright_at_full_size(tmp_path: Path, orientation: int) -> None:
+    src = tmp_path / "rot.jpg"
+    rotated_jpeg(src, orientation)
+    dest = PreviewCache(tmp_path / "cache").get(str(src), [str(src)], "sig", previews.ORIGINAL)
+    assert dest == preview_path(tmp_path / "cache", "sig", previews.ORIGINAL)
+    with Image.open(dest) as img, Image.open(src) as orig:
+        assert img.size == ImageOps.exif_transpose(orig).size == previews.original_size(str(src), [str(src)])
+        assert img.getexif().get(0x0112, 1) == 1
+
+
+def test_original_of_a_large_raw_preview_is_not_scaled_down(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = tmp_path / "DSC_0005.NEF"
+    raw.write_bytes(b"not a real raw file")
+    big = np.stack([texture(2, 3200, 200)] * 3, axis=-1)
+    thumb = SimpleNamespace(format="jpeg", data=jpeg_bytes(big))
+    monkeypatch.setattr(library_mod, "rawpy", fake_rawpy(thumb, RGB, [], flip=6))
+    cache = PreviewCache(tmp_path / "cache")
+    with Image.open(cache.get(str(raw), [str(raw)], "sig", previews.ORIGINAL)) as img:
+        assert img.size == (200, 3200)  # turned by the RAW's orientation, every pixel kept
+    with Image.open(cache.get(str(raw), [str(raw)], "sig", "full")) as img:
+        assert img.size == (160, 2560)
+    assert previews.original_size(str(raw), [str(raw)]) == (200, 3200)
+
+
+def test_original_size_without_decoding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = portrait_raw(tmp_path, monkeypatch, 5, 6)  # the preview's own EXIF orientation wins
+    assert previews.original_size(str(raw), [str(raw)]) == (800, 1200)
+    bitmap = SimpleNamespace(format="bitmap", data=np.zeros((300, 500, 3), np.uint8))
+    monkeypatch.setattr(library_mod, "rawpy", fake_rawpy(bitmap, RGB, [], flip=6))
+    assert previews.original_size(str(raw), [str(raw)]) == (300, 500)
+    monkeypatch.setattr(library_mod, "rawpy", fake_rawpy(None, RGB, []))
+    assert previews.original_size(str(raw), [str(raw)]) is None  # would have to be developed
+    monkeypatch.setattr(library_mod, "rawpy", None)
+    with pytest.raises(RawpyMissing):
+        previews.original_size(str(raw), [str(raw)])
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"not an image")
+    with pytest.raises(UnreadableImage):
+        previews.original_size(str(broken), [str(broken)])
+    with pytest.raises(FileNotFoundError):
+        previews.original_size(str(tmp_path / "gone.jpg"), [str(tmp_path / "gone.jpg")])
+
+
+def test_original_decodes_are_limited(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    running, peak = 0, 0
+    guard = threading.Lock()
+
+    def slow_make(primary: str, files: list[str], cache_dir: Path, sig: str, size: str) -> Path:
+        nonlocal running, peak
+        with guard:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with guard:
+            running -= 1
+        return preview_path(cache_dir, sig, size)
+
+    monkeypatch.setattr(previews, "make", slow_make)
+    src = tmp_path / "a.png"
+    Image.new("RGB", (10, 10)).save(src)
+    cache = PreviewCache(tmp_path / "cache")
+    threads = [
+        threading.Thread(target=cache.get, args=(str(src), [str(src)], f"sig{i}", previews.ORIGINAL)) for i in range(6)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak == previews.BIG_DECODES

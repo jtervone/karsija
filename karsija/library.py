@@ -76,6 +76,33 @@ def open_image(path: Path, draft: int | None = None) -> Image.Image:
     return pil
 
 
+def image_size(path: Path) -> tuple[int, int] | None:
+    """Upright size ``(width, height)`` of the image ``open_image`` gives at full size, from the headers only (nothing
+    is decoded). None for a RAW without an embedded preview: it would have to be developed to tell."""
+    if path.suffix.lower() in RAW_EXT:
+        if rawpy is None:
+            raise RawpyMissing("rawpy not installed, cannot read RAW")
+        with rawpy.imread(str(path)) as raw:
+            try:
+                thumb = raw.extract_thumb()
+            except Exception:
+                return None
+            if thumb is not None and thumb.format == rawpy.ThumbFormat.JPEG:
+                with Image.open(io.BytesIO(thumb.data)) as pil:
+                    size, turn = pil.size, int(pil.getexif().get(0x0112, 1) or 1)
+            elif thumb is not None and thumb.format == rawpy.ThumbFormat.BITMAP:
+                h, w = np.asarray(thumb.data).shape[:2]
+                size, turn = (w, h), 1
+            else:
+                return None
+            if turn == 1:
+                turn = RAW_FLIP.get(int(getattr(getattr(raw, "sizes", None), "flip", 0) or 0), 1)
+    else:
+        with Image.open(path) as pil:
+            size, turn = pil.size, int(pil.getexif().get(0x0112, 1) or 1)
+    return (size[1], size[0]) if turn in (5, 6, 7, 8) else size
+
+
 def source_file(primary: str, files: list[str]) -> Path:
     """The file a shot is analysed and previewed from: a JPEG (or PNG, TIFF, WebP) if it has one, then a HEIC, else
     the primary (RAW) file. A camera that saves both HEIC and JPEG gets the JPEG, which every tool reads."""

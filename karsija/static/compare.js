@@ -1,6 +1,7 @@
 // Vertailu: the shots of one group side by side, zoomed and panned together.
 import { DECISIONS, DecisionBadge, Stars, VERDICTS } from './grid.js';
-import { guessSize, layout, place, sharpText, sizeOf, useSize, zoomAt, zoomLabel, zoomScale } from './loupe.js';
+import { guessSize, layout, originalSize, place, sharpText, shotSize, sizeOf, stageLabel, useLastSize, useOriginal,
+  useSize, zoomAt, zoomLabel, zoomScale } from './loupe.js';
 import { SUGGESTION } from './review.js';
 import { html, preload, useEffect, useLayoutEffect, useRef, useState } from './ui.js';
 
@@ -95,11 +96,16 @@ export function panView(stage, img, view, dx, dy, dpr = 1) {
 
 // ---------------------------------------------------------------------------------------------------------------- //
 
-/** The full previews of `shots`, once the view rests. */
+/** The full previews and full-resolution sizes of `shots`, once the view rests. */
 function usePreloadFull(shots) {
   const urls = shots.map((s) => s.preview.full).join(' ');
   useEffect(() => {
-    const timer = setTimeout(() => { for (const s of shots) preload(s.preview.full); }, PRELOAD_DELAY);
+    const timer = setTimeout(() => {
+      for (const s of shots) {
+        preload(s.preview.full);
+        originalSize(s).catch(() => {});
+      }
+    }, PRELOAD_DELAY);
     return () => clearTimeout(timer);
   }, [urls]);
 }
@@ -145,7 +151,10 @@ function Pane({ shot, best, selected, view, setView, onSelect, onToggle, zooms, 
   const src = shot.preview.full;
   const failed = img?.src === src && !!img.error;
   const loaded = img?.src === src && !img.error ? img : null;
-  const size = failed ? null : loaded ?? guessSize(grid?.src === shot.preview.grid ? grid : null, last.current);
+  const big = useOriginal(shot, view != null);     // each zoomed-in pane loads its own full-resolution image
+  const known = failed ? null : shotSize({ big: big.loaded, original: big.original, full: loaded });
+  useLastSize(last, known);
+  const size = failed ? null : known ?? guessSize(grid?.src === shot.preview.grid ? grid : null, last.current);
   const dpr = globalThis.devicePixelRatio || 1;
   const box = size && stage ? paneLayout(stage, size, view, dpr) : null;
   const canZoom = !!box && (box.zoomed || zoomScale(stage, size, dpr) != null);
@@ -218,17 +227,15 @@ function Pane({ shot, best, selected, view, setView, onSelect, onToggle, zooms, 
         onLoad=${(e) => setGrid(sizeOf(shot.preview.grid, e))} />
       ${!failed && html`<img key=${src} class=${placed ? 'placed' : 'fitted'} style=${placed || undefined} src=${src}
         alt=${shot.name} draggable="false" decoding="async"
-        onLoad=${(e) => {
-          last.current = sizeOf(src, e);
-          setImg(last.current);
-        }}
+        onLoad=${(e) => setImg(sizeOf(src, e))}
         onError=${() => setImg({ src, error: true })} />`}
+      ${!failed && box?.zoomed && big.element(placed)}
       <${DecisionBadge} decided=${decided} />
       ${failed && html`<p class="stage-label error">
         Täysikokoista esikatselua ei voi näyttää; vain ruudukon pikkukuva.</p>`}
       ${!failed && (box?.zoomed || unzoomed || !loaded) && html`<span class="stage-label">
-        ${[box?.zoomed && zoomLabel(box.s, dpr), unzoomed && 'sovitettu, ei suurennettavissa', !loaded && 'ladataan…']
-          .filter(Boolean).join(' · ')}</span>`}
+        ${[stageLabel(box, dpr, !loaded, big), unzoomed && 'sovitettu, ei suurennettavissa'].filter(Boolean)
+          .join(' · ')}</span>`}
     </div>
     <${PaneInfo} shot=${shot} best=${best} />
   </figure>`;
@@ -252,7 +259,7 @@ export function Compare({ group, ids, shots, current, best, position, next, onPi
   useEffect(() => { setState({ key: group.key, view: null }); }, [group.key]);
   const zooms = useRef(new Map());
   const hover = useRef(null);
-  const last = useRef(null);                       // size of the last full preview loaded, for guessSize
+  const last = useRef(null);                       // last known size of a shot, for guessSize
   const placed = useRef({ key: null, start: 0 });
 
   const index = Math.max(ids.indexOf(current), 0);
