@@ -118,5 +118,5 @@ test('faces: how many, their sharpness and whether they decided the best', () =>
   assert.equal(faceText({ faces: 2, face_sharp: 1234.4, face_rank: '', error: 'x' }), null);
   assert.match(faceText({ faces: 1, face_sharp: 86.6, face_rank: '' }), /^1 · terävyys 87$/);
   assert.match(faceText({ faces: 2, face_sharp: 50, face_rank: 'decided' }), /ratkaisivat ryhmän parhaan$/);
-  assert.match(faceText({ faces: 2, face_sharp: 50, face_rank: 'agreed' }), /ryhmän paras myös kasvoiltaan$/);
+  assert.match(faceText({ faces: 2, face_sharp: 50, face_rank: 'agreed' }), /kasvojen mukaan sama ryhmän paras$/);
 });

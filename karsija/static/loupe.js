@@ -219,7 +219,7 @@ export function faceText(shot) {
   if (shot.error || !(shot.faces > 0)) return null;
   const text = `${shot.faces} · terävyys ${fmt(Math.round(shot.face_sharp))}`;
   if (shot.face_rank === 'decided') return `${text} · ratkaisivat ryhmän parhaan`;
-  if (shot.face_rank === 'agreed') return `${text} · ryhmän paras myös kasvoiltaan`;
+  if (shot.face_rank === 'agreed') return `${text} · kasvojen mukaan sama ryhmän paras`;
   return text;
 }
 

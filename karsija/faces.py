@@ -8,6 +8,7 @@ as before. Detection runs offline, on a copy of the image scaled to ``DETECT_SIZ
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -28,13 +29,36 @@ MAIN_SHARE = 0.25  # a face counts when its area is at least this share of the l
 Box = tuple[int, int, int, int]  # x, y, w, h in pixels of the analysed image
 
 _local = threading.local()
+_unusable: dict[tuple[Path, int, float], str] = {}  # model files that failed to load, by path, size and mtime
+
+
+def configured_path() -> Path:
+    """Where the model is looked for: ``$KARSIJA_FACE_MODEL`` if set, else ``MODEL_PATH``."""
+    env = os.environ.get(MODEL_ENV)
+    return Path(env).expanduser() if env else MODEL_PATH
+
+
+def problem() -> str | None:
+    """Why no faces are looked for (no model file, or one that cannot be read), in Finnish; None when they are."""
+    path = configured_path()
+    where = f" ({MODEL_ENV})" if os.environ.get(MODEL_ENV) else ""
+    if not path.is_file():
+        return f"Kasvomallia ei ole: {path}{where}"
+    st = path.stat()
+    key = (path, st.st_size, st.st_mtime)
+    if key not in _unusable:
+        try:
+            _detector(path)
+        except cv2.error as e:
+            _unusable[key] = f"Kasvomallia {path}{where} ei voi lukea: {str(e).strip().splitlines()[-1]}"
+            print(f"karsija: {_unusable[key]}; kasvoja ei etsitä", file=sys.stderr)  # once per process and file
+    return _unusable.get(key)
 
 
 def model_path() -> Path | None:
-    """The model file in use, or None when there is none (faces are not looked for)."""
-    env = os.environ.get(MODEL_ENV)
-    path = Path(env).expanduser() if env else MODEL_PATH
-    return path if path.is_file() else None
+    """The model file in use, or None when there is none or it cannot be read (faces are not looked for, and shots
+    are judged by the frame: a broken model must not break the analysis)."""
+    return None if problem() else configured_path()
 
 
 def available() -> bool:

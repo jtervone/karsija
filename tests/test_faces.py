@@ -30,7 +30,34 @@ def test_model_from_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
     model = tmp_path / "yunet.onnx"
     model.write_bytes(b"onnx")
     monkeypatch.setenv(faces.MODEL_ENV, str(model))
-    assert faces.model_path() == model and faces.available()
+    monkeypatch.setattr(faces, "_detector", lambda path: object())
+    assert faces.model_path() == model and faces.available() and faces.problem() is None
+
+
+def test_missing_model_names_the_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv(faces.MODEL_ENV, str(tmp_path / "typo.onnx"))
+    assert faces.problem() == f"Kasvomallia ei ole: {tmp_path / 'typo.onnx'} ({faces.MODEL_ENV})"
+
+
+def test_unreadable_model_is_no_model(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, library: Library, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A Git LFS pointer saved as the model: OpenCV cannot parse it. Faces are not looked for, the shots are still
+    analysed and judged by the frame, and the problem is told once."""
+    from karsija.cli import main
+
+    model = tmp_path / "pointer.onnx"
+    model.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 232589\n")
+    monkeypatch.setenv(faces.MODEL_ENV, str(model))
+    assert not faces.available()
+    problem = faces.problem()
+    assert problem is not None and problem.startswith(f"Kasvomallia {model} ({faces.MODEL_ENV}) ei voi lukea: ")
+    assert capsys.readouterr().err.count("kasvoja ei etsitä") == 1
+    path = str(library.path("sharp.jpg"))
+    shot = analyse_file(path, [path])
+    assert shot.error == "" and shot.sharp > 0 and shot.faces == -1
+    assert main(["faces", str(library.root)]) == 1
+    assert capsys.readouterr().err.strip() == problem
 
 
 def test_main_faces_drops_small_faces_behind() -> None:
@@ -252,7 +279,8 @@ def test_faces_command_needs_the_model(library: Library, capsys: pytest.CaptureF
     from karsija.cli import main
 
     assert main(["faces", str(library.root)]) == 1
-    assert "Kasvomallia ei ole" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "Kasvomallia ei ole: " in err and err.strip().endswith(f"({faces.MODEL_ENV})")  # the path the tests set
 
 
 def test_faces_command_reports_changes(
@@ -265,6 +293,7 @@ def test_faces_command_reports_changes(
     model = tmp_path / "yunet.onnx"
     model.write_bytes(b"onnx")
     monkeypatch.setenv(faces.MODEL_ENV, str(model))
+    monkeypatch.setattr(faces, "_detector", lambda path: object())
     monkeypatch.setattr(faces, "detect", lambda bgr: [(0, 0, 40, 40)])
     assert main(["faces", str(library.root)]) == 0
     out = capsys.readouterr().out

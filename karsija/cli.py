@@ -308,8 +308,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def faces_trial(args: argparse.Namespace) -> int:
-    if not faces.available():
-        print(f"Kasvomallia ei ole: {faces.MODEL_PATH} (tai aseta {faces.MODEL_ENV})", file=sys.stderr)
+    problem = faces.problem()
+    if problem:
+        print(
+            problem if os.environ.get(faces.MODEL_ENV) else f"{problem} (tai aseta {faces.MODEL_ENV})", file=sys.stderr
+        )
         return 1
     root = args.root.expanduser().resolve()
     events = [e for e in find_event_dirs(root) if args.only in str(e.relative_to(root))] if root.is_dir() else []

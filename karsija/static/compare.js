@@ -114,7 +114,7 @@ function PaneInfo({ shot, best }) {
   return html`<div class="pane-info">
     <div class="line">
       <span class="auto" title=${shot.reason || undefined}>
-        ${VERDICTS[auto] ?? 'ei arviota'}${suggestion && ` → ${DECISIONS[suggestion]}`}<${FaceMark} shot=${shot} /></span>
+        <${FaceMark} shot=${shot} />${VERDICTS[auto] ?? 'ei arviota'}${suggestion && ` → ${DECISIONS[suggestion]}`}</span>
       <span class=${`decided ${decided ?? ''}`}>
         ${decided ? DECISIONS[decided] : html`<span class="muted">ei päätöstä</span>`}
         ${shot.rating != null && ' '}<${Stars} rating=${shot.rating} /></span>

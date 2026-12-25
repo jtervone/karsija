@@ -332,7 +332,7 @@ In a group where **every** shot has a face, the best is the one with the sharpes
 not blurry; `sim_keep` and the *% of the best* in the reasons then compare face sharpness too. Blurry is still
 judged by the whole frame (the thresholds above are calibrated on it), and a group where the detector missed the
 face in even one shot is judged by the frame, as are single shots and events without faces: exactly as without a
-model. When the faces picked another best than the frame would have, the grid's and Vertailu's cards show ☺ after
+model. When the faces picked another best than the frame would have, the grid's and Vertailu's cards show ☺ before
 the verdict, the best's reason ends *kasvot ratkaisivat* and the others' reasons say *ryhmän parhaan kasvot ovat
 terävämmät*; the loupe's **Kasvot** row shows the number of faces, their sharpness and whether they decided.
 
@@ -379,7 +379,8 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   sharpness, whether faces ranked its group, reason)
 - `thumbs/`: report thumbnails
 - `karsija.sqlite`: the state database. It caches analyses, so a shot is analysed again only
-  when one of its files changes (path, size or modification time). It also stores the EXIF
+  when one of its files changes (path, size or modification time), or once a face model is installed if it was
+  analysed without one (see [Faces](#faces)). It also stores the EXIF
   capture data of every shot (time, exposure, aperture, ISO, focal length, camera, lens).
   Shots cached by an older version get their EXIF read on the next run without being analysed again.
   The first run with this version upgrades the database (schema 5); older versions of karsija can
@@ -419,7 +420,8 @@ covered the event finished, in Unix seconds: `null` if none has, `0` if one has 
 analysed before schema 3). Only a job that finishes sets it; a failed one leaves the old value.
 
 Progress is pushed over server-sent events (`/api/events/stream`) and can be polled at `/api/jobs/{id}`. A shot
-is analysed only once as long as its files do not change. An analysis that is still running when the server stops
+is analysed only once as long as its files do not change (or, once a face model is installed, once more if it
+was analysed without one; see [Faces](#faces)). An analysis that is still running when the server stops
 shows as failed after a restart; start it again. Asking for an analysis while one with the same scope is still
 queued or running returns that job (200) instead of starting another.
 

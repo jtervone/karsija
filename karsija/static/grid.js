@@ -64,7 +64,7 @@ class Card extends Component {
       </div>
       <figcaption>
         <div class="line">
-          <span class="auto">${VERDICTS[auto] ?? 'ei arviota'}${suggestion && html` → ${DECISIONS[suggestion]}`}<${FaceMark} shot=${shot} /></span>
+          <span class="auto"><${FaceMark} shot=${shot} />${VERDICTS[auto] ?? 'ei arviota'}${suggestion && html` → ${DECISIONS[suggestion]}`}</span>
           ${!shot.error && html`<span class="sharp" title="terävyys${ratio != null ? ' ja osuus ryhmän terävimmästä' : ''}">
             ${Math.round(shot.sharp)}${ratio != null && ratio < 1 ? ` · ${Math.round(ratio * 100)} %` : ''}</span>`}
         </div>
