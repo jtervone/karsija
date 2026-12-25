@@ -160,7 +160,7 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 | ← → | previous / next shot (hold to run through them); in compare, within the group |
 | ↑ ↓ | previous / next group; in compare, the previous / next group with two or more shots shown |
 | P, X | keep, reject |
-| 0–5 | stars |
+| 1–5, 0 | stars; 1–5 also keep the shot (a rejected one too), in the same step, so Ctrl+Z takes back both; 0 takes the stars off and leaves the decision |
 | U | back to the suggestion: clears the decision and the stars |
 | Space | accept the suggestion for the group's shots that have no decision yet (also those a filter hides) and go to the next group (in compare, the next group with two or more shots shown) |
 | Ctrl+Z | undo the last decision (a Space counts as one); again to go further back |
@@ -182,7 +182,7 @@ In `karsija serve`:
   thresholds never touch the library; the server writes into it only when an event is applied (Toteuta) or
   restored (Palauta karsitut).
 - **Only reviewed shots are applied.** Shots without a decision of your own (keep or reject) are never touched,
-  whatever their stars or automatic verdict.
+  whatever their automatic verdict. Stars count as a keep, so a shot you gave stars is always applied.
 - **Rejects go to `_karsitut/`** in the event folder, together with their RAW, JPEG and sidecars.
 - **XMP is merged, not replaced**: only the rating and label are written, everything else in the sidecar stays.
 - **Every apply is logged and can be reversed** with Palauta karsitut.
@@ -204,7 +204,7 @@ open, the review keys do nothing and Esc closes it (except while the apply runs)
   [XMP sidecars](#xmp-sidecars): a reject is -1 / Red, a keep your stars or else 3 (best 5 / Green). A keep without
   stars leaves the sidecars of a shot that hold a rating or label of your own alone; the confirmation counts those
   shots.
-- Shots without a decision are never touched, whatever their stars or automatic verdict.
+- Shots without a decision are never touched, whatever their automatic verdict (stars always come with a keep).
 - The apply's log goes into `_karsitut/` too, so the folder is made even when no shot is rejected.
 - Nothing is overwritten. A file already in `_karsitut/` under the same name, a sidecar that is not valid XMP or is
   read-only, a file of the shot that has gone (analyse the event again), or a `_karsitut` that is a symlink or not
@@ -410,7 +410,9 @@ count, the mean of the middle two): `rel_blur` × `median_sharp` is the relative
 `camera` and `lens`, each only when the file has it.
 
 - `PATCH /api/shots/{id}` with `{"user_verdict": "keep" | "reject" | null, "rating": 0-5 | null}`. Either field
-  can be left out; it then keeps its value. `null` clears it. At least one field is required.
+  can be left out; it then keeps its value. `null` clears it. At least one field is required. A rating of 1-5
+  without `user_verdict` also sets it to `keep` (one batch, undone as one). A shot with 1-5 stars always has a
+  decision: a change that would leave it with stars but no `user_verdict` is refused with `422`.
 - `POST /api/groups/{event_id}/{group_id}/accept` applies the suggested keep/reject to the shots of the group that
   have no decision yet. Shots already decided, and shots that could not be analysed, are left alone.
 - `POST /api/decisions/undo` undoes the latest decision (a group accept counts as one); call it again to go

@@ -3,9 +3,10 @@
 The store doubles as the analysis cache: a shot is re-analysed only when its
 ``signature`` (path + size + mtime of every file) changes. The user-decision
 columns of ``shots`` (``user_verdict``, ``rating``, ``decided_at``) are written
-by the review server (``karsija serve``), every change also goes into
-``decisions`` so it can be undone, until an apply carries the decision out in
-the library and takes its rows off (``forget_decisions``). ``jobs`` holds the progress of background
+by the review server (``karsija serve``); a shot with 1-5 stars always has a
+decision (stars alone keep it). Every change also goes into ``decisions`` so it
+can be undone, until an apply carries the decision out in the library and takes
+its rows off (``forget_decisions``). ``jobs`` holds the progress of background
 analyses. The ``scan`` command writes neither. ``settings`` overrides
 ``analysis.DEFAULT_SETTINGS`` for the server; ``PUT /api/settings`` writes it.
 
@@ -39,7 +40,7 @@ from karsija.library import EVENT_DIR_RE, JPEG_EXT, read_exif
 
 CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -155,6 +156,8 @@ class Store:
             self._upgrade_from_1()
         if version in (1, 2):
             self._upgrade_to_3()
+        if version in (1, 2, 3):
+            self._upgrade_to_4()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -192,6 +195,18 @@ class Store:
             f"UPDATE events SET analysed_at = COALESCE({last_job}, 0) "
             "WHERE EXISTS (SELECT 1 FROM shots WHERE event_id = events.id AND auto_verdict IS NOT NULL)"
         )
+        self.db.commit()
+
+    def _upgrade_to_4(self) -> None:
+        """Schema 4: stars keep a shot. Shots given stars without a decision, and such states on the undo stack (an
+        undo would bring them back), become keeps; before, Space could reject them and Toteuta skipped them."""
+        self.db.execute("UPDATE shots SET user_verdict = 'keep' WHERE user_verdict IS NULL AND rating BETWEEN 1 AND 5")
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'decisions'").fetchone():
+            for side in ("prev", "new"):
+                self.db.execute(
+                    f"UPDATE decisions SET {side}_user_verdict = 'keep' "
+                    f"WHERE {side}_user_verdict IS NULL AND {side}_rating BETWEEN 1 AND 5"
+                )
         self.db.commit()
 
     @staticmethod

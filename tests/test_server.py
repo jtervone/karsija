@@ -232,7 +232,7 @@ def test_decision_and_undo(clean: Server) -> None:
     assert shot["user_verdict"] == "reject" and shot["rating"] is None and shot["decided_at"]
 
     (shot,) = client.patch(f"/api/shots/{shot_id}", json={"rating": 4}).json()["shots"]
-    assert (shot["user_verdict"], shot["rating"]) == ("reject", 4)  # the verdict is kept
+    assert (shot["user_verdict"], shot["rating"]) == ("keep", 4)  # stars keep the shot, a rejected one too
 
     undo = client.post("/api/decisions/undo", headers=JSON).json()
     assert [(s["user_verdict"], s["rating"]) for s in undo["shots"]] == [("reject", None)]
@@ -243,9 +243,36 @@ def test_decision_and_undo(clean: Server) -> None:
 
 def test_decision_can_clear_verdict(clean: Server) -> None:
     shot_id = clean.shots()["sharp.jpg"]["id"]
-    clean.client.patch(f"/api/shots/{shot_id}", json={"user_verdict": "keep", "rating": 5})
+    clean.client.patch(f"/api/shots/{shot_id}", json={"user_verdict": "keep", "rating": 0})
     (shot,) = clean.client.patch(f"/api/shots/{shot_id}", json={"user_verdict": None}).json()["shots"]
-    assert (shot["user_verdict"], shot["rating"]) == (None, 5)
+    assert (shot["user_verdict"], shot["rating"]) == (None, 0)
+    (shot,) = clean.client.patch(f"/api/shots/{shot_id}", json={"user_verdict": None, "rating": None}).json()["shots"]
+    assert (shot["user_verdict"], shot["rating"]) == (None, None)
+
+
+def test_stars_keep_the_shot(clean: Server) -> None:
+    client, shot_id = clean.client, clean.shots()["sharp.jpg"]["id"]
+    (shot,) = client.patch(f"/api/shots/{shot_id}", json={"rating": 3}).json()["shots"]
+    assert (shot["user_verdict"], shot["rating"]) == ("keep", 3)
+    (shot,) = client.patch(f"/api/shots/{shot_id}", json={"rating": 0}).json()["shots"]
+    assert (shot["user_verdict"], shot["rating"]) == ("keep", 0)  # 0 takes the stars off, the keep stays
+    client.post("/api/decisions/undo", headers=JSON)
+    (shot,) = client.post("/api/decisions/undo", headers=JSON).json()["shots"]
+    assert (shot["user_verdict"], shot["rating"]) == (None, None)  # stars and their keep in one step
+
+    (shot,) = client.patch(f"/api/shots/{shot_id}", json={"rating": 0}).json()["shots"]
+    assert (shot["user_verdict"], shot["rating"]) == (None, 0)  # no stars, no decision
+    (shot,) = client.patch(f"/api/shots/{shot_id}", json={"user_verdict": "reject", "rating": 2}).json()["shots"]
+    assert (shot["user_verdict"], shot["rating"]) == ("reject", 2)  # both given: as asked
+
+
+@pytest.mark.parametrize("body", [{"user_verdict": None}, {"user_verdict": None, "rating": 4}])
+def test_stars_need_a_decision(clean: Server, body: dict[str, Any]) -> None:
+    shot_id = clean.shots()["sharp.jpg"]["id"]
+    clean.client.patch(f"/api/shots/{shot_id}", json={"rating": 5})
+    assert clean.client.patch(f"/api/shots/{shot_id}", json=body).status_code == 422
+    (shot,) = [s for s in clean.shots().values() if s["id"] == shot_id]
+    assert (shot["user_verdict"], shot["rating"]) == ("keep", 5)
 
 
 @pytest.mark.parametrize("body", [{}, {"user_verdict": "maybe"}, {"rating": 6}, {"rating": -1}, {"other": 1}])
@@ -262,14 +289,13 @@ def test_group_accept_is_undone_as_one_batch(clean: Server) -> None:
     other = next(n for n in BURST if n != best)  # suggested "similar", kept by hand
     client.patch(f"/api/shots/{burst[other]['id']}", json={"user_verdict": "keep", "rating": 3})
     client.patch(f"/api/shots/{burst[best]['id']}", json={"rating": 5})
-    undecided = set(BURST) - {other}
+    undecided = set(BURST) - {other, best}
 
     resp = client.post(f"/api/groups/{clean.event_id}/{burst[best]['group_id']}/accept", headers=JSON)
     assert resp.status_code == 200
     after = {s["name"]: s for s in resp.json()["shots"]}
-    assert set(after) == undecided  # the decision made by hand is left alone
-    assert {n: s["user_verdict"] for n, s in after.items()} == {n: "keep" if n == best else "reject" for n in after}
-    assert after[best]["rating"] == 5  # accept sets the verdict only
+    assert set(after) == undecided  # the decisions made by hand (stars too) are left alone
+    assert {s["user_verdict"] for s in after.values()} == {"reject"}
     assert clean.shots()[other]["user_verdict"] == "keep"
 
     client.patch(f"/api/shots/{shots['sharp.jpg']['id']}", json={"user_verdict": "keep"})
@@ -279,7 +305,7 @@ def test_group_accept_is_undone_as_one_batch(clean: Server) -> None:
     assert set(undone) == undecided  # the whole group in one step
     now = clean.shots()
     assert {n: (now[n]["user_verdict"], now[n]["rating"]) for n in BURST} == {
-        n: ("keep", 3) if n == other else (None, 5) if n == best else (None, None) for n in BURST
+        n: ("keep", 3) if n == other else ("keep", 5) if n == best else (None, None) for n in BURST
     }
 
 

@@ -9,6 +9,14 @@ export const SUGGESTION = { best: 'keep', keep: 'keep', similar: 'reject', blurr
 export const CANDIDATE = new Set(['similar', 'blurry']);
 
 /**
+ * Fields a press of 0–5 sets. 1–5 stars also keep the shot (a reject too), as the server does, so Space cannot
+ * reject it and Toteuta writes the stars; 0 only takes the stars off and leaves the decision as it is.
+ */
+export function rateFields(stars) {
+  return stars > 0 ? { user_verdict: 'keep', rating: stars } : { rating: stars };
+}
+
+/**
  * The groups of the event in order: `{ key, groupId, ids }`. Shots in no group (those that could not be analysed)
  * are each a group of their own, with `groupId` null.
  */
