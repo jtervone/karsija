@@ -15,6 +15,7 @@ from karsija import faces, previews
 from karsija.library import ANALYSIS_EDGE, SHARP_EDGE, capture_time, decode, downscale, exif_metadata
 
 GRID = 8  # sharpness tiles per axis
+REJECTED = {"similar", "blurry"}  # verdicts that suggest a reject
 SHARP_SCALE = 10.0  # sharpness = this x energy; puts blurry shots near where the 1024 px measure had them
 MIN_HIST = 0.9  # colour histogram correlation that lets a looser dHash match group
 
@@ -66,6 +67,7 @@ class Shot:
     exif: dict[str, Any] = field(default_factory=dict)  # see library.exif_metadata
     faces: int = -1  # main faces found (see faces.detect); -1 = not looked for (no face model)
     face_sharp: float = 0.0  # mean sharpness of those faces
+    own_rating: int | None = None  # the user's own rating in the shot's sidecars (see Store.refresh_xmp), not analysed
     # filled in by analysis
     group: int = -1
     verdict: str = ""  # best | keep | similar | blurry | error
@@ -367,6 +369,11 @@ def judge(shots: list[Shot], abs_blur: float, rel_blur: float, sim_keep: float) 
                 else:
                     what = "ryhmän parhaan kasvot ovat terävämmät" if by_face else "ryhmän paras on terävämpi"
                     s.reason = f"{what} ({score(s) / top:.0%} parhaasta)"
+
+            if s.verdict in REJECTED and s.own_rating is not None and s.own_rating > 0:
+                # stars given in another program: the user has already looked at it, so it is not a cull candidate
+                s.reason = f"omat tähdet ({s.own_rating}) sivutiedostossa, ei ehdoteta hylättäväksi; {s.reason}"
+                s.verdict = "keep"
 
 
 def clipped(s: Shot) -> float:

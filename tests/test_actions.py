@@ -14,6 +14,7 @@ from karsija.actions import (
     UserValuesKept,
     XmpError,
     XmpWriteError,
+    xmp_read,
     xmp_set,
     xmp_values,
 )
@@ -318,3 +319,32 @@ def test_xmp_values() -> None:
     assert xmp_values("blurry", None, 5) == (5, "Red")  # the label follows the verdict, the stars the user
     assert xmp_values("best", None, 0) == (0, "Green")
     assert xmp_values("error", "keep", 2) == (2, "")
+
+
+def test_xmp_read_fixtures() -> None:
+    assert xmp_read((FIXTURES / "darktable.nef.xmp").read_text()) == (1, "")
+    assert xmp_read((FIXTURES / "digikam.xmp").read_text()) == (2, "Blue")
+    assert xmp_read(ELEMENT_FORM) == xmp_read(ELEMENT_FORM.replace("\n", "\r\n"))
+    assert xmp_read(actions.NEW_XMP) == (None, "")
+
+
+@pytest.mark.parametrize(
+    ("rating", "expected"),
+    [("4", 4), (" 3 ", 3), ("-1", -1), ("0", 0), ("4.0", 4), ("7", None), ("x", None), ("", None)],
+)
+def test_xmp_read_rating_values(rating: str, expected: int | None) -> None:
+    text = actions.NEW_XMP.replace(
+        'xmlns:xmp="http://ns.adobe.com/xap/1.0/"', f'xmlns:xmp="{XMP_NS}" xmp:Rating="{rating}"'
+    )
+    assert xmp_read(text) == (expected, "")
+
+
+@pytest.mark.parametrize("content", ["", "not xml", "<x:xmpmeta xmlns:x='adobe:ns:meta/'><broken></x:xmpmeta>"])
+def test_xmp_read_invalid(content: str) -> None:
+    with pytest.raises(XmpError):
+        xmp_read(content)
+
+
+def test_own_pairs_are_what_karsija_writes_and_wrote() -> None:
+    # best 3 / Green now, 5 / Green in earlier versions; a keep's 3 without a label is no pair: users give it too
+    assert actions.OWN_PAIRS == {(3, "Green"), (5, "Green"), (1, "Yellow"), (-1, "Red")}

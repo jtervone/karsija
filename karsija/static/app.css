@@ -13,6 +13,7 @@
   --blurry: #f85149;
   --error: #a371f7;
   --star: #f5c518;
+  --xmp: #7fd1e8;           /* stars given in another program: apart from karsija's own */
   --kept: #1f6f3a;          /* the ✓ badge: white on it stays readable */
 }
 
@@ -156,6 +157,14 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
   position: absolute; left: .3rem; bottom: .3rem; padding: 0 .3rem; border-radius: 4px; font-size: .85rem;
   background: rgba(0, 0, 0, .7); color: var(--star);
 }
+.xmp .xmp-tag { font-size: .65em; font-weight: 700; letter-spacing: .03em; color: var(--muted); }
+.xmp, .xmp-stars { color: var(--xmp); }
+.card .xmp {
+  position: absolute; left: .3rem; top: .3rem; padding: 0 .3rem; border-radius: 4px; font-size: .85rem;
+  background: rgba(0, 0, 0, .7); border: 1px solid var(--xmp);
+  max-width: calc(100% - 2.5rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;  /* clear of ✓/✕ */
+}
+.pane-info .xmp { margin-left: .4rem; font-weight: normal; }
 .card figcaption { padding: .2rem .4rem .3rem; font-size: .75rem; line-height: 1.35; }
 .card .line { display: flex; justify-content: space-between; gap: .3rem; }
 .face { color: var(--best); margin-right: .3rem; cursor: help; }

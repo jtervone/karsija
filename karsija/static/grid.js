@@ -24,6 +24,40 @@ export function stars(rating) {
   return rating === 0 ? '☆' : '★'.repeat(rating);
 }
 
+/** Colours of the labels other programs write (Lightroom, darktable, digiKam), by lower-case name. */
+const LABEL_COLOURS = { red: '#f85149', yellow: '#d29922', green: '#3fb950', blue: '#58a6ff', purple: '#a371f7',
+                        magenta: '#db61a2', orange: '#f0883e' };
+
+/**
+ * The rating and label given in another program, as read from the shot's sidecars (values karsija wrote itself
+ * are not among them): `{ stars, label, text }`, or null when there are none. `stars` is the stars to show, or
+ * 'hylätty' for a reject (-1).
+ */
+export function xmpValues(shot) {
+  const rating = shot.xmp_rating;
+  const label = shot.xmp_label || '';
+  if ((rating == null || rating === 0) && !label) return null;
+  const starsText = rating == null || rating === 0 ? '' : rating < 0 ? 'hylätty' : '★'.repeat(rating);
+  const parts = [rating > 0 ? `${rating} tähteä` : starsText, label && `väritunniste ${label}`].filter(Boolean);
+  return { stars: starsText, label, text: `toisessa ohjelmassa annettu (XMP): ${parts.join(', ')}` };
+}
+
+/** The colour of a label for its dot, or null for a label without a known colour. */
+export function labelColour(label) {
+  return LABEL_COLOURS[(label || '').trim().toLowerCase()] ?? null;
+}
+
+/** The rating and label of another program (see `xmpValues`), apart from karsija's own stars, or nothing. */
+export function XmpMark({ shot }) {
+  const values = xmpValues(shot);
+  if (!values) return null;
+  const colour = labelColour(values.label);
+  const label = values.label && html`<span class="xmp-label" style=${colour ? { color: colour } : undefined}>
+    ${colour ? '●' : values.label}</span>`;
+  return html`<span class="xmp" title=${values.text}>
+    <span class="xmp-tag">XMP</span>${values.stars && ` ${values.stars}`}${label && ' '}${label}</span>`;
+}
+
 /** The user's stars, or nothing. */
 export function Stars({ rating }) {
   return rating == null ? null : html`<span class="stars" title=${`${rating} tähteä`}>${stars(rating)}</span>`;
@@ -61,6 +95,7 @@ class Card extends Component {
         <img src=${shot.preview.grid} alt="" loading="lazy" decoding="async" draggable="false" />
         <${DecisionBadge} decided=${decided} />
         <${Stars} rating=${shot.rating} />
+        <${XmpMark} shot=${shot} />
       </div>
       <figcaption>
         <div class="line">

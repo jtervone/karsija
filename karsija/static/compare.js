@@ -1,5 +1,5 @@
 // Vertailu: the shots of one group side by side, zoomed and panned together.
-import { DECISIONS, DecisionBadge, FaceMark, Stars, VERDICTS } from './grid.js';
+import { DECISIONS, DecisionBadge, FaceMark, Stars, VERDICTS, XmpMark } from './grid.js';
 import { guessSize, labelContent, layout, originalSize, place, sharpText, shotSize, sizeOf, stageLabel, useLastSize,
   useOriginal, useSize, zoomAt, zoomLabel, zoomScale } from './loupe.js';
 import { SUGGESTION } from './review.js';
@@ -123,7 +123,7 @@ function PaneInfo({ shot, best }) {
         <${FaceMark} shot=${shot} />${VERDICTS[auto] ?? 'ei arviota'}${suggestion && ` → ${DECISIONS[suggestion]}`}</span>
       <span class=${`decided ${decided ?? ''}`}>
         ${decided ? DECISIONS[decided] : html`<span class="muted">ei päätöstä</span>`}
-        ${shot.rating != null && ' '}<${Stars} rating=${shot.rating} /></span>
+        ${shot.rating != null && ' '}<${Stars} rating=${shot.rating} /><${XmpMark} shot=${shot} /></span>
     </div>
     <div class="line">
       <span class="sharp" title=${sharp ? `terävyys ${sharp}` : shot.error}>${shot.error

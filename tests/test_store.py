@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,8 @@ from pathlib import Path
 import pytest
 from conftest import EXIF_META, Library
 
+from karsija import store as store_module
+from karsija.actions import xmp_set
 from karsija.analysis import DEFAULT_SETTINGS, Shot
 from karsija.store import (
     CACHE_VERSION,
@@ -505,6 +508,179 @@ def test_store_with_a_root_keeps_paths_relative(tmp_path: Path) -> None:
     assert store.to_rel("/elsewhere/x.json") == "/elsewhere/x.json"
 
 
+# --------------------------------------------------------------------------- #
+# Ratings and labels of other programs in the sidecars
+# --------------------------------------------------------------------------- #
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def sidecar_values(store: Store, key: str) -> tuple[int | None, str, str]:
+    return store.db.execute("SELECT xmp_rating, xmp_label, xmp_error FROM shots WHERE key = ?", (key,)).fetchone()
+
+
+@pytest.fixture
+def xmp_lib(tmp_path: Path) -> tuple[Store, Path, Path]:
+    root = tmp_path / "lib"
+    event = root / "2025" / "2025-06-01-x"
+    event.mkdir(parents=True)
+    store = Store(tmp_path / "karsija.sqlite", root)
+    event_id = store.event_id("2025/2025-06-01-x")
+    for name in ("a.jpg", "b.jpg"):
+        shot = make_shot(event / name)
+        store.put(event_id, shot, Store.signature(shot.files, root))
+    store.commit()
+    return store, root, event
+
+
+def test_refresh_xmp_reads_the_users_own_values(xmp_lib: tuple[Store, Path, Path]) -> None:
+    store, _root, event = xmp_lib
+    (event / "a.jpg.xmp").write_bytes((FIXTURES / "darktable.nef.xmp").read_bytes())  # 1 star
+    (event / "a.xmp").write_bytes((FIXTURES / "digikam.xmp").read_bytes())  # 2 stars, Blue
+    keys = [str(event / "a.jpg"), str(event / "b.jpg")]
+    assert store.refresh_xmp(keys) == 2
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg") == (2, "Blue", "")  # the highest rating of the two
+    assert sidecar_values(store, "2025/2025-06-01-x/b.jpg") == (None, "", "")
+    shots = {Path(s.key).name: s for s in store.event_shots(1)}
+    assert (shots["a.jpg"].own_rating, shots["b.jpg"].own_rating) == (2, None)
+
+
+def test_refresh_xmp_reads_only_changed_sidecars(
+    xmp_lib: tuple[Store, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _root, event = xmp_lib
+    sidecar = event / "a.xmp"
+    sidecar.write_bytes((FIXTURES / "digikam.xmp").read_bytes())
+    keys = [str(event / "a.jpg"), str(event / "b.jpg")]
+    assert store.refresh_xmp(keys) == 2
+    assert store.refresh_xmp(keys) == 0  # nothing changed: nothing read
+
+    sidecar.write_text(sidecar.read_text().replace('xmp:Rating="2"', 'xmp:Rating="5"').replace("Blue", "Purple"))
+    st = sidecar.stat()
+    os.utime(sidecar, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert store.refresh_xmp(keys) == 1
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg") == (5, "Purple", "")
+
+    sidecar.unlink()
+    assert store.refresh_xmp(keys) == 1
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg") == (None, "", "")
+
+
+def test_refresh_xmp_survives_an_invalid_sidecar(xmp_lib: tuple[Store, Path, Path]) -> None:
+    store, _root, event = xmp_lib
+    (event / "a.jpg.xmp").write_text("<x:xmpmeta xmlns:x='adobe:ns:meta/'><broken></x:xmpmeta>")
+    (event / "a.xmp").write_bytes((FIXTURES / "digikam.xmp").read_bytes())
+    (event / "b.xmp").write_bytes(b"\xff\xfe not utf-8")
+    assert store.refresh_xmp([str(event / "a.jpg"), str(event / "b.jpg")]) == 2
+    rating, label, error = sidecar_values(store, "2025/2025-06-01-x/a.jpg")
+    assert (rating, label) == (2, "Blue") and error.startswith("a.jpg.xmp: virheellinen XML")
+    rating, label, error = sidecar_values(store, "2025/2025-06-01-x/b.jpg")
+    assert (rating, label) == (None, "") and error.startswith("b.xmp: ")
+
+
+def test_refresh_xmp_reads_no_sidecar_outside_the_library(xmp_lib: tuple[Store, Path, Path], tmp_path: Path) -> None:
+    store, _root, event = xmp_lib
+    outside = tmp_path / "outside.xmp"
+    outside.write_bytes((FIXTURES / "digikam.xmp").read_bytes())
+    (event / "a.xmp").symlink_to(outside)
+    store.refresh_xmp([str(event / "a.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg") == (None, "", "a.xmp: polku ei ole kirjastossa")
+
+
+def write_xmp(path: Path, rating: int, label: str = "") -> str:
+    text = (FIXTURES / "digikam.xmp").read_text().replace('xmp:Rating="2"', f'xmp:Rating="{rating}"')
+    text = text.replace('xmp:Label="Blue"', f'xmp:Label="{label}"' if label else "")
+    path.write_text(text)
+    return text
+
+
+def test_values_karsija_writes_are_not_the_users_own(xmp_lib: tuple[Store, Path, Path]) -> None:
+    store, _root, event = xmp_lib
+    a, b = event / "a.xmp", event / "b.xmp"
+    keys = [str(event / "a.jpg"), str(event / "b.jpg")]
+
+    # what scan --write-xmp writes for a blurry shot, and for a similar one
+    write_xmp(a, -1, "Red")
+    write_xmp(b, 1, "Yellow")
+    store.refresh_xmp(keys)
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (None, "")
+    assert sidecar_values(store, "2025/2025-06-01-x/b.jpg")[:2] == (None, "")
+
+    # an apply wrote the user's 4 stars of karsija into a.xmp: its very content is karsija's
+    text = write_xmp(a, 4, "Green")
+    store.db.execute("UPDATE shots SET rating = 4, user_verdict = 'keep' WHERE key = '2025/2025-06-01-x/a.jpg'")
+    store.db.execute("INSERT INTO applies (id, event_id, status, started) VALUES (1, 1, 'done', 0)")
+    store.db.execute(
+        "INSERT INTO apply_ops (apply_id, seq, kind, shot_id, src, new_sha256, done) "
+        "VALUES (1, 0, 'xmp_update', 1, '2025/2025-06-01-x/a.xmp', ?, 1)",
+        (hashlib.sha256(text.encode()).hexdigest(),),
+    )
+    store.refresh_xmp(keys)
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (None, "")
+
+    # another program rewrote it with the same values: still karsija's
+    a.write_text(text.replace("<dc:subject>", "<!-- rewritten --><dc:subject>"))
+    store.refresh_xmp(keys)
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (None, "")
+
+    # ... the user changed the stars there: the user's own
+    write_xmp(a, 2, "Green")
+    store.refresh_xmp(keys)
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (2, "Green")
+
+    # the apply restored: what it wrote is the user's own again, should the same content be there
+    store.db.execute("UPDATE applies SET status = 'undone'")
+    a.write_text(text)
+    store.refresh_xmp(keys)
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (4, "Green")
+
+
+def test_upgrade_to_9_adds_the_sidecar_columns(tmp_path: Path) -> None:
+    path = tmp_path / "karsija.sqlite"
+    db = sqlite3.connect(path)
+    schema = re.sub(r",\s*xmp_sig[^;]*?xmp_error\s+TEXT NOT NULL DEFAULT ''\s+-- [^\n]*\n", "\n", SCHEMA)
+    assert "xmp_sig" not in schema
+    db.executescript(schema)
+    db.execute("INSERT INTO events (id, rel_path, year, name) VALUES (1, '2025/2025-06-01-x', 2025, 'x')")
+    db.execute("INSERT INTO shots (event_id, key, files, sig) VALUES (1, '2025/2025-06-01-x/a.jpg', '[]', 's')")
+    db.execute("PRAGMA user_version = 8")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    assert store.db.execute("SELECT xmp_sig, xmp_rating, xmp_label, xmp_error FROM shots").fetchone() == (
+        "",
+        None,
+        "",
+        "",
+    )
+    store.close()
+
+
+def test_a_sidecar_karsija_created_is_not_the_users_own(xmp_lib: tuple[Store, Path, Path]) -> None:
+    """scan --write-xmp writes 3 without a label for a keep: in a sidecar it created, that is recognised."""
+    store, _root, event = xmp_lib
+    xmp_set(event / "a.jpg", 3, "")
+    xmp_set(event / "b.jpg", 4, "Purple")
+    store.refresh_xmp([str(event / "a.jpg"), str(event / "b.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (None, "")
+    # the same values in a sidecar of another program's: the user's own
+    write_xmp(event / "a.xmp", 3)
+    store.refresh_xmp([str(event / "a.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (3, "")
+
+
+def test_refresh_xmp_passes_over_odd_and_huge_files(
+    xmp_lib: tuple[Store, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _root, event = xmp_lib
+    os.mkfifo(event / "a.xmp")  # reading it would block
+    (event / "b.xmp").write_bytes((FIXTURES / "digikam.xmp").read_bytes())
+    monkeypatch.setattr(store_module, "MAX_SIDECAR", 100)
+    assert store.refresh_xmp([str(event / "a.jpg"), str(event / "b.jpg")]) == 2
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg") == (None, "", "")
+    assert sidecar_values(store, "2025/2025-06-01-x/b.jpg") == (None, "", "b.xmp: liian suuri sivutiedostoksi")
+
+
 def test_folder_changes(tmp_path: Path) -> None:
     root = tmp_path / "lib"
     folder = root / "2025" / "2025-06-01-x"
@@ -565,3 +741,21 @@ def test_upgrade_to_7_records_restored_operations(tmp_path: Path) -> None:
     store = Store(path)
     assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
     assert store.db.execute("SELECT done, restored FROM apply_ops").fetchone() == (1, None)
+
+
+def test_what_a_shot_restored_on_its_own_had_written_is_the_users_own(xmp_lib: tuple[Store, Path, Path]) -> None:
+    """Karsitut restored one shot: the content its apply wrote (put back by the user, say) is no longer karsija's."""
+    store, _root, event = xmp_lib
+    text = write_xmp(event / "a.xmp", 4)
+    store.db.execute("INSERT INTO applies (id, event_id, status, started) VALUES (1, 1, 'done', 0)")
+    store.db.execute(
+        "INSERT INTO apply_ops (apply_id, seq, kind, shot_id, src, new_sha256, done) "
+        "VALUES (1, 0, 'xmp_update', 1, '2025/2025-06-01-x/a.xmp', ?, 1)",
+        (hashlib.sha256(text.encode()).hexdigest(),),
+    )
+    store.refresh_xmp([str(event / "a.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (None, "")
+    store.db.execute("UPDATE apply_ops SET restored = 1")
+    store.db.execute("UPDATE shots SET xmp_sig = ''")  # the restore rewrites the sidecar: read again
+    store.refresh_xmp([str(event / "a.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (4, "")

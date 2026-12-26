@@ -26,6 +26,11 @@ OWN_RATING_VALUES = {"", "0", *(str(v) for v in RATING.values())}
 OWN_LABEL_VALUES = {"", *OWN_LABELS}
 # what earlier versions wrote for the best (5 / Green): still karsija's own, but 5 stars only together with Green
 LEGACY_RATING_VALUES = {"Green": {"5"}}
+# rating and label that together can only come from karsija's verdicts: (3, Green), (1, Yellow), (-1, Red), and the
+# best of earlier versions, (5, Green)
+OWN_PAIRS = {(RATING[v], LABEL[v]) for v in RATING if LABEL[v]} | {
+    (int(r), label) for label, ratings in LEGACY_RATING_VALUES.items() for r in ratings
+}
 
 X_NS = "adobe:ns:meta/"
 RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -182,7 +187,8 @@ def _read(path: Path) -> str:
         raise XmpError(f"{path}: ei UTF-8-tekstiä ({e})") from None
 
 
-def _merge(text: str, rating: int, label: str, keep_user_values: bool = False) -> str:
+def _parse(text: str) -> tuple[int, int, list[tuple[str, str]], ET.Element]:
+    """Where the root element of a sidecar starts and ends, the namespaces it declares and its tree."""
     start = 1 if text.startswith("\ufeff") else 0
     while m := _PROLOG_ITEM.match(text, start):
         start = m.end()
@@ -200,7 +206,12 @@ def _merge(text: str, rating: int, label: str, keep_user_values: bool = False) -
         root = parser.close()
     except ET.ParseError as e:
         raise XmpError(f"virheellinen XML ({e})") from None
+    return start, end, namespaces, root
 
+
+def _merge(text: str, rating: int, label: str, keep_user_values: bool = False) -> str:
+    start, end, namespaces, root = _parse(text)
+    body = text[start:end]
     descriptions = _descriptions(root)
     if keep_user_values and not _own_values(descriptions):
         raise _UserValues
@@ -231,6 +242,36 @@ def _merge(text: str, rating: int, label: str, keep_user_values: bool = False) -
         # inside attribute values are escaped); a file with mixed endings keeps LF in the rewritten part.
         out = out.replace("\n", "\r\n")
     return text[:start] + out + text[end:]
+
+
+def new_sidecar(rating: int, label: str) -> str:
+    """The content of a sidecar karsija creates for these values (``xmp_set`` on an image without one)."""
+    return _merge(NEW_XMP, rating, label)
+
+
+def existing_sidecars(path: str | Path, files: Iterable[str | Path] = ()) -> list[Path]:
+    """The sidecars of an image (and of ``files``) that exist, in the order ``sidecars`` gives them."""
+    return [c for c in sidecars(path, files) if c.exists()]
+
+
+def xmp_read(text: str) -> tuple[int | None, str]:
+    """``xmp:Rating`` and ``xmp:Label`` of a sidecar's content: ``(rating or None, label or "")``.
+
+    A rating that is not a number in -1..5 counts as none. Should the sidecar hold several values (more than one
+    rdf:Description), the highest rating and the first label in alphabetical order win. Raises XmpError when the
+    content is not XMP.
+    """
+    descriptions = _descriptions(_parse(text)[3])
+    ratings = []
+    for value in _values(descriptions, "Rating"):
+        try:
+            rating = round(float(value))
+        except (ValueError, OverflowError):
+            continue
+        if -1 <= rating <= 5:
+            ratings.append(rating)
+    labels = sorted(v for v in _values(descriptions, "Label") if v)
+    return (max(ratings) if ratings else None), (labels[0] if labels else "")
 
 
 def _descriptions(root: ET.Element) -> list[ET.Element]:
