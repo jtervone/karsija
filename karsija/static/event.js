@@ -5,7 +5,8 @@ import { Compare, MAX_PANES, bestFirst, comparable, comparableGroup, stepWithin 
 import { Grid, groupBest } from './grid.js';
 import { ShortcutHelp, useKeys } from './keys.js';
 import { Loupe } from './loupe.js';
-import { CANDIDATE, Order, filterGroups, rateFields, useReview } from './review.js';
+import { AUTO_ADVANCE_KEY, CANDIDATE, Order, advance, browserStorage, filterGroups, rateFields, readFlag, useReview,
+  writeFlag } from './review.js';
 import { SettingsPanel } from './settings.js';
 import { fmt, html, preload, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from './ui.js';
 
@@ -20,6 +21,16 @@ const NEIGHBOURS = [-4, 16];         // grid previews loaded ahead of the curren
 /** After a filter is clicked, give Space back to the shortcuts; a filter reached with Tab keeps its focus. */
 function blurFilter() {
   setTimeout(() => { if (document.activeElement?.closest('.filters')) document.activeElement.blur(); }, 0);
+}
+
+/** The auto-advance setting (P and X move on to the next shot), kept in the browser between sessions; off at first. */
+function useAutoAdvance() {
+  const [on, setOn] = useState(() => readFlag(browserStorage(), AUTO_ADVANCE_KEY));
+  const toggle = useCallback(() => {
+    writeFlag(browserStorage(), AUTO_ADVANCE_KEY, !on);
+    setOn(!on);
+  }, [on]);
+  return [on, toggle];
 }
 
 /** Load the grid previews around `current` and the first ones of the next group, also while an arrow key is held. */
@@ -104,6 +115,7 @@ export function EventView({ route, version: jobsVersion }) {
   const [applyRunning, setApplyRunning] = useState(false);
   const [accepting, setAccepting] = useState(false);     // the Hyväksy loput dialog
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autoAdvance, toggleAutoAdvance] = useAutoAdvance();
   const changed = useCallback(() => setApplied((n) => n + 1), []);
   const undoHint = useRef(false);        // the next Ctrl+Z explains that it does not undo the apply just made
   const applyDone = useCallback((text) => {
@@ -261,8 +273,12 @@ export function EventView({ route, version: jobsVersion }) {
           review.notify(`Ei ${action.by > 0 ? 'seuraavaa' : 'edellistä'} vertailtavaa ryhmää.`);
         }
         break;
-      case 'keep': review.decide(current, { user_verdict: 'keep' }); break;
-      case 'reject': review.decide(current, { user_verdict: 'reject' }); break;
+      case 'keep':
+      case 'reject':
+        review.decide(current, { user_verdict: action.type });
+        // a held key does not repeat P or X (see keyAction), so this moves one shot per press
+        if (autoAdvance) setCursor(advance(order, current, comparing ? compared : null));
+        break;
       case 'rate': review.decide(current, rateFields(action.stars)); break;
       case 'reset': review.decide(current, { user_verdict: null, rating: null }); break;
       case 'accept': {
@@ -350,6 +366,9 @@ export function EventView({ route, version: jobsVersion }) {
         ${route.view === 'event' && ev && shots.size > 0 && html`<button
           onClick=${() => setApplying(true)} title="Siirrä hylätyt kuvat karsittuihin ja kirjoita päätökset XMP:hen">
           Toteuta</button>`}
+        <label class="filters auto-advance" onPointerUp=${blurFilter}
+            title="P ja X siirtävät myös seuraavaan kuvaan, vertailussa ryhmän seuraavaan; tähdet eivät siirrä">
+          <input type="checkbox" checked=${autoAdvance} onChange=${toggleAutoAdvance} /> P/X: seuraavaan</label>
         <button class="help-button" onClick=${() => setHelp(true)} title="Pikanäppäimet (?)">?</button>
       </span>
       ${(review.failure || review.notice) && html`<div class="notices">

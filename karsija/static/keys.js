@@ -5,8 +5,8 @@ import { html, useEffect, useRef } from './ui.js';
 export const SHORTCUTS = [
   ['← →', 'edellinen / seuraava kuva (pidä painettuna selataksesi); vertailussa ryhmän sisällä'],
   ['↑ ↓', 'edellinen / seuraava ryhmä; vertailussa edellinen / seuraava ryhmä, jossa on vertailtavaa'],
-  ['P', 'pidä'],
-  ['X', 'hylkää'],
+  ['P', 'pidä; kun "P/X: seuraavaan" on valittu, siirtyy myös seuraavaan kuvaan (vertailussa ryhmän sisällä)'],
+  ['X', 'hylkää; siirtyy seuraavaan kuten P'],
   ['1–5, 0', 'tähdet; 1–5 pitää myös kuvan (hylätynkin), 0 poistaa tähdet'],
   ['U', 'takaisin ehdotukseen (poistaa oman päätöksen ja tähdet)'],
   ['Välilyönti', 'hyväksy ehdotus ryhmän kuville, joilla ei vielä ole päätöstä (myös suodattimen piilottamille), '
