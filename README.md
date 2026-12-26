@@ -92,7 +92,9 @@ stored for it and marks the event when they differ, for example **12 uutta kuvaa
 analysed yet, or back after being missing), changed ones (a file added to the shot, removed or modified since: its
 size or modification time differs) and missing ones. Shots moved to the event's `_karsitut/` folder, by Toteuta or
 by hand, do not count as missing; one moved back into the event folder by hand counts as new until the event is
-analysed again. Such an event's **Analysoi uudelleen** is highlighted, its *Tarkastamatta* shows 0 instead of
+analysed again. Then it is back in the grid with its earlier decision, so the next Toteuta moves a reject into
+`_karsitut/` again: change the decision there to keep the shot (restoring it from [Karsitut](#karsitut) instead
+clears the decision). A marked event's **Analysoi uudelleen** is highlighted, its *Tarkastamatta* shows 0 instead of
 *valmis* (as it does for a moment while the check is still running), and the summary line says how many analysed
 events have changed. The check lists each folder and its `_karsitut/` once and reads each
 file's size and time (no file is opened), several folders at a time; the list is shown without waiting for it, so a
