@@ -428,6 +428,9 @@ folder, as for `serve`.
 - **Unavailable libraries.** If a registered library is not there, or has no `YYYY/YYYY-MM-DD*` folders (an
   unmounted disk often leaves an empty mount point), nothing is removed. Mount it, or if the library is gone for
   good, `--forget ROOT` drops its registration and its previews with it.
+  A root named on the command line that is not a folder stops the prune with *Kansiota ei löydy*.
+- **Unreadable event folders.** If an event folder of a library cannot be listed (no read permission), its shots
+  are unknown, so nothing is removed and the folders are listed.
 - **What is removed.** Only files at the top of the preview folder named as karsija names previews
   (`<32 hex digits>-grid.jpg`, `…-full.jpg`, `…-original.jpg`), and the temporary files of previews whose writing was interrupted
   over an hour ago. Subfolders, symlinks and other files are not touched. A prune refuses to run when the preview
