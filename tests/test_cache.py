@@ -101,6 +101,18 @@ def test_prune_dry_run_then_delete(setup: dict[str, Any], capsys: pytest.Capture
     assert {lib.root for lib in cache.registered_libraries(previews)} == {setup["a"].resolve(), b.resolve()}
 
 
+def test_prune_counts_full_resolution_images(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The full-resolution images cached for 100 % zoom are pruned like the other sizes."""
+    previews = tmp_path / "previews"
+    lib = make_library(tmp_path / "lib", ["o.jpg"])
+    used = preview_of(previews, [lib / "2025" / "2025-06-01-x" / "o.jpg"], "original")
+    stale = aged(previews / f"{'7' * 32}-original.jpg")
+    stale_temp = aged(previews / f".{'8' * 32}-original-abc.tmp")
+    assert main(["cache", "prune", str(lib), "--previews", str(previews), "--delete"]) == 0
+    assert "Poistettu 2 esikatselua" in capsys.readouterr().out
+    assert used.exists() and not stale.exists() and not stale_temp.exists()
+
+
 def test_prune_without_a_library_removes_the_previews_of_one_not_named(
     setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
 ) -> None:

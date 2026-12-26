@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { position } from '../../karsija/static/event.js';
-import { clampZoom, faceText, fmtAperture, fmtExposure, fmtFocal, fmtIso, fmtShare, guessSize, layout, pan, zoomAt, zoomLabel,
-  zoomScale }
+import { clampZoom, faceText, fmtAperture, fmtExposure, fmtFocal, fmtIso, fmtShare, guessSize, layout, pan, shotSize,
+  stageLabel, wantsOriginal, zoomAt, zoomLabel, zoomScale }
   from '../../karsija/static/loupe.js';
 import { Order } from '../../karsija/static/review.js';
 
@@ -59,6 +59,45 @@ test('the size of a shot still loading: the last one of the same shape, else the
   assert.deepEqual(guessSize({ w: 400, h: 300 }, null), { w: 2560, h: 1920 });
   assert.deepEqual(guessSize({ w: 300, h: 200 }, null), { w: 300, h: 200 });     // a small original
   assert.equal(guessSize(null, last), null);
+});
+
+test('laid out in full-resolution pixels once known, so 100 % is one pixel of the original', () => {
+  const full = { src: 'f', w: 2560, h: 1707 };
+  const original = { w: 6048, h: 4032 };
+  const guess = { w: 2560, h: 1707 };
+  assert.equal(shotSize({ big: { src: 'o', w: 6048, h: 4032 }, original, full, guess }).w, 6048);
+  assert.equal(shotSize({ original, full, guess }), original);           // before the big image has loaded
+  assert.equal(shotSize({ original: null, full, guess }), full);         // the server could not tell
+  assert.equal(shotSize({ guess }), guess);
+  assert.equal(shotSize({}), null);
+  // 100 %: one original pixel per screen pixel, the full preview stretched 2.36× over the same box
+  const z = layout(STAGE, original, zoomAt(STAGE, original, null));
+  assert.equal(z.s, 1);
+  near((original.w * z.s) / full.w, 6048 / 2560);
+  assert.equal(layout(STAGE, original, zoomAt(STAGE, original, null, 2), 2).s, 0.5);
+  // the same spot stays when the next shot is laid out at another size
+  const spot = zoomAt(STAGE, original, { x: 700, y: 100 });
+  const next = layout(STAGE, { w: 6000, h: 4000 }, spot);
+  near((STAGE.w / 2 - next.x) / (6000 * next.s), spot.cx);
+});
+
+test('the full-resolution image loads only when zoomed in, and only when larger than the full preview', () => {
+  assert.equal(wantsOriginal(false, { w: 6048, h: 4032 }), false);
+  assert.equal(wantsOriginal(true, { w: 6048, h: 4032 }), true);
+  assert.equal(wantsOriginal(true, null), true);                         // size not known: try it
+  assert.equal(wantsOriginal(true, { w: 2560, h: 1707 }), false);        // the full preview has every pixel
+  assert.equal(wantsOriginal(true, { w: 1200, h: 1600 }), false);
+});
+
+test('stage label', () => {
+  const zoomed = { s: 1, zoomed: true };
+  const idle = { loading: false, failed: false };
+  assert.equal(stageLabel(zoomed, 1, false, idle), '100 %');
+  assert.equal(stageLabel(zoomed, 1, false, { ...idle, loading: true }), '100 % · ladataan täyttä tarkkuutta…');
+  assert.equal(stageLabel(zoomed, 1, true, { ...idle, loading: true }), '100 % · ladataan…');
+  assert.equal(stageLabel(zoomed, 2, false, { loading: false, failed: true }),
+    '200 % · täyttä tarkkuutta ei saatu, näkyvissä esikatselu');
+  assert.equal(stageLabel({ s: 0.3, zoomed: false }, 1, true, idle), 'ladataan…');
 });
 
 test('100 % near an edge leaves no gap; an axis that fits is centred', () => {

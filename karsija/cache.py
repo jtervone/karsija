@@ -32,7 +32,7 @@ LIBRARIES_DIR = "libraries"
 GRACE = 60  # seconds: previews made this long before the prune started, or later, are kept
 TEMP_MAX_AGE = 3600  # seconds: an unfinished preview older than this was left by a process that died
 
-_SIZE = "|".join(map(re.escape, previews.SIZES))
+_SIZE = "|".join(map(re.escape, [*previews.SIZES, previews.ORIGINAL]))
 PREVIEW_NAME = re.compile(rf"(?P<etag>[0-9a-f]{{32}})-(?:{_SIZE})\.jpg")
 TEMP_NAME = re.compile(rf"\.[0-9a-f]{{32}}-(?:{_SIZE})-[^/]*\.tmp")
 

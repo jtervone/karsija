@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from conftest import BURST, EVENT, EXIF_META, EXPECTED, T0, Library, save_jpeg, texture
 from fastapi import FastAPI
@@ -671,8 +672,9 @@ def test_preview_urls_are_versioned(server: Server) -> None:
     shot = server.shots()["sharp.jpg"]
     detail = server.client.get(f"/api/shots/{shot['id']}").json()
     assert detail["preview"] == shot["preview"] and "sig" not in shot
-    assert set(shot["preview"]) == {"grid", "full"}
+    assert set(shot["preview"]) == {"grid", "full", "original"}
     grid = shot["preview"]["grid"]
+    assert detail["original_size"] == shot["original_size"] == f"/api/shots/{shot['id']}/original?v=" + grid[-32:]
     assert grid.startswith(f"/api/shots/{shot['id']}/preview?size=grid&v=")
     # without the version (or with another one) the browser must ask again every time
     for url in (f"/api/shots/{shot['id']}/preview", grid.replace("&v=", "&v=0")):
@@ -742,6 +744,74 @@ def test_preview_errors(
     os.utime(src, (src.stat().st_atime, src.stat().st_mtime + 10))  # not in the cache any more
     resp = own.client.get(f"/api/shots/{shot_id}/preview")
     assert (resp.status_code, resp.json()["detail"]) == (status, detail)
+
+
+def test_original_of_an_upright_jpeg_is_the_file_itself(server: Server) -> None:
+    shot = server.shots()["sharp.jpg"]
+    resp = server.client.get(shot["preview"]["original"])
+    assert resp.status_code == 200 and resp.headers["content-type"] == "image/jpeg"
+    assert resp.content == (server.root / EVENT / "sharp.jpg").read_bytes()  # not decoded, not re-encoded
+    assert resp.headers["etag"].endswith('-original"')
+    assert resp.headers["cache-control"] == f"private, max-age={server_mod.PREVIEW_MAX_AGE}, immutable"
+    assert resp.headers["cross-origin-resource-policy"] == "same-origin"
+    again = server.client.get(shot["preview"]["original"], headers={"If-None-Match": resp.headers["etag"]})
+    assert again.status_code == 304 and not again.content
+
+    size = server.client.get(shot["original_size"])
+    assert size.status_code == 200 and size.json() == {"w": 800, "h": 600}
+    assert size.headers["etag"].endswith('-size"') and "immutable" in size.headers["cache-control"]
+    assert server.client.get(shot["original_size"], headers={"If-None-Match": size.headers["etag"]}).status_code == 304
+    assert server.client.get("/api/shots/99999/original").status_code == 404
+
+
+def test_original_is_not_made_by_the_analysis(server: Server) -> None:
+    cache: previews.PreviewCache = server.app.state.previews
+    assert not list(cache.cache_dir.glob(f"*-{previews.ORIGINAL}.jpg"))
+
+
+def test_original_of_a_turned_jpeg_is_made_upright_once(own: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    made: list[str] = []
+    make = previews.make
+    monkeypatch.setattr(previews, "make", lambda *a: made.append(a[-1]) or make(*a))
+    src = own.root / EVENT / "sharp.jpg"
+    portrait = np.zeros((800, 1200, 3), np.uint8)  # 1200x800 as stored, top half white
+    portrait[:400] = 255
+    exif = Image.Exif()
+    exif[0x0112] = 6  # shown turned 90 degrees clockwise
+    Image.fromarray(portrait).save(src, "JPEG", quality=90, exif=exif)
+    shot_id = own.shots()["sharp.jpg"]["id"]
+
+    assert own.client.get(f"/api/shots/{shot_id}/original").json() == {"w": 800, "h": 1200}
+    url = f"/api/shots/{shot_id}/preview?size=original"
+    resp = own.client.get(url)
+    assert resp.status_code == 200 and made == ["original"]
+    with Image.open(io.BytesIO(resp.content)) as img:
+        assert img.size == (800, 1200) and img.getexif().get(0x0112, 1) == 1
+        px = np.asarray(img.convert("L"), np.float32)
+    assert px[:, :396].mean() < 20 and px[:, 404:].mean() > 235  # the white half on the right: upright
+    assert own.client.get(url).content == resp.content and made == ["original"]  # from the cache
+
+
+def test_original_of_a_file_turned_into_a_symlink_out_of_the_root(own: Server, tmp_path: Path) -> None:
+    secret = tmp_path / "secret.jpg"
+    save_jpeg(secret, texture(9), T0)
+    shot = own.shots()["sharp.jpg"]
+    src = own.root / EVENT / "sharp.jpg"
+    src.unlink()
+    src.symlink_to(secret)
+    for url in (shot["preview"]["original"], shot["original_size"]):
+        resp = own.client.get(url)
+        assert resp.status_code == 403 and secret.read_bytes() not in resp.content, url
+
+
+def test_original_size_of_an_unreadable_file(own: Server) -> None:
+    shot_id = own.shots()["sharp.jpg"]["id"]
+    (own.root / EVENT / "sharp.jpg").write_bytes(b"not an image")
+    for url in (f"/api/shots/{shot_id}/original", f"/api/shots/{shot_id}/preview?size=original"):
+        resp = own.client.get(url)
+        assert resp.status_code == 422, url
+    (own.root / EVENT / "sharp.jpg").unlink()
+    assert own.client.get(f"/api/shots/{shot_id}/original").status_code == 404
 
 
 def test_etag_matches() -> None:
