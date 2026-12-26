@@ -44,12 +44,13 @@ from typing import Any
 
 from karsija import faces
 from karsija.actions import REJECT_DIR
-from karsija.analysis import DEFAULT_SETTINGS, Shot
-from karsija.library import EVENT_DIR_RE, JPEG_EXT, read_exif
+from karsija.analysis import DEFAULT_SETTINGS, Shot, convert_share
+from karsija.library import EVENT_DIR_RE, read_exif
 
-CACHE_VERSION = 4
-RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 6
+# 4 = the old script's cache; 5 = shots without a JPEG analysed upright (turned by the RAW's own orientation);
+# 6 = sharpness measured at SHARP_EDGE with noise taken off
+CACHE_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -248,6 +249,8 @@ class Store:
             self._upgrade_to_5()
         if version in (1, 2, 3, 4, 5):
             self._upgrade_to_6()
+        if version in (1, 2, 3, 4, 5, 6):
+            self._upgrade_to_7()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -357,6 +360,20 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?)", (old or "/",))
         self.db.commit()
 
+    def _upgrade_to_7(self) -> None:
+        """Schema 7 comes with sharpness measured at a higher resolution (cache version 6), which tells slight blur
+        apart better, so the scores of a group or event spread further. A stored ``rel_blur`` or ``sim_keep`` is
+        carried over to the share of the new measure that cuts at about the same blur (``convert_share``);
+        ``abs_blur`` means about the same as before and stays."""
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'").fetchone():
+            return
+        rows = self.db.execute("SELECT key, value FROM settings WHERE key IN ('rel_blur', 'sim_keep')").fetchall()
+        self.db.executemany(
+            "UPDATE settings SET value = ? WHERE key = ?",
+            [(json.dumps(convert_share(float(json.loads(v)))), k) for k, v in rows],
+        )
+        self.db.commit()
+
     def to_rel(self, path: str | Path) -> str:
         """A path as stored: relative to the root when it is under it."""
         return rel_path(self.root, path)
@@ -368,17 +385,14 @@ class Store:
     @staticmethod
     def signature(files: list[str], root: Path | None = None) -> str:
         """Cache key: path + size + mtime of every file of the shot, the path relative to ``root`` if given (as the
-        store keeps it: a moved library is not analysed again).
-
-        A shot without a JPEG has its own version: its analyses (and previews) changed when RAW orientation was
-        applied, while JPEG and RAW+JPEG shots, including those imported from the old cache, stay valid.
+        store keeps it: a moved library is not analysed again). ``CACHE_VERSION`` leads it, so a shot analysed by
+        an older measure is analysed again.
         """
         parts = []
         for f in files:
             st = os.stat(f)
             parts.append(f"{rel_path(root, f)}:{st.st_size}:{int(st.st_mtime)}")
-        version = CACHE_VERSION if any(Path(f).suffix.lower() in JPEG_EXT for f in files) else RAW_CACHE_VERSION
-        return f"v{version}|" + "|".join(sorted(parts))
+        return f"v{CACHE_VERSION}|" + "|".join(sorted(parts))
 
     def event_id(self, rel_path: str) -> int:
         """Return the id of an event folder (``YYYY/YYYY-MM-DD...`` relative to the root), creating it if needed."""

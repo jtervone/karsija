@@ -17,7 +17,7 @@ import pytest
 from PIL import Image
 from PIL.TiffImagePlugin import IFDRational
 
-W, H = 800, 600  # below ANALYSIS_EDGE, so images are analysed at full size
+W, H = 800, 600  # below ANALYSIS_EDGE and SHARP_EDGE, so images are analysed at full size
 T0 = datetime(2025, 6, 1, 12, 0, 0)
 EVENT = Path("2025") / "2025-06-01-test"
 

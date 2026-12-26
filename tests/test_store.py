@@ -11,7 +11,7 @@ import pytest
 from conftest import EXIF_META, Library
 
 from karsija.analysis import DEFAULT_SETTINGS, Shot
-from karsija.store import CACHE_VERSION, RAW_CACHE_VERSION, SCHEMA, SCHEMA_VERSION, UNSET, Store, default_db_path
+from karsija.store import CACHE_VERSION, SCHEMA, SCHEMA_VERSION, UNSET, Store, default_db_path
 
 
 def make_shot(path: Path) -> Shot:
@@ -57,19 +57,40 @@ def test_signature_covers_every_file(tmp_path: Path) -> None:
     assert Store.signature([str(raw), str(jpg)]) != sig
 
 
-def test_raw_only_shots_have_their_own_cache_version(tmp_path: Path) -> None:
-    """RAW-only analyses changed (turned upright): their old rows must not be reused; JPEG ones stay valid."""
+@pytest.mark.parametrize("old", ["v4", "v5"])  # the old script's cache; RAW-only shots analysed upright
+def test_older_analyses_are_misses(tmp_path: Path, old: str) -> None:
+    """Sharpness is measured differently since cache version 6: no shot analysed before may be reused."""
     raw, jpg = tmp_path / "a.nef", tmp_path / "a.jpg"
     raw.write_bytes(b"raw")
     jpg.write_bytes(b"jpeg")
-    assert Store.signature([str(raw)]).startswith(f"v{RAW_CACHE_VERSION}|")
-    assert Store.signature([str(jpg), str(raw)]).startswith(f"v{CACHE_VERSION}|")
-    assert Store.signature([str(jpg)]).startswith(f"v{CACHE_VERSION}|") and CACHE_VERSION == 4  # legacy cache
+    assert CACHE_VERSION == 6
+    for files in ([str(raw)], [str(jpg)], [str(jpg), str(raw)]):
+        assert Store.signature(files).startswith(f"v{CACHE_VERSION}|")
     store = Store(tmp_path / "karsija.sqlite")
-    old_sig = Store.signature([str(raw)]).replace(f"v{RAW_CACHE_VERSION}|", "v4|", 1)
-    store.put(store.event_id("2025/2025-06-01-x"), Shot(key=str(raw), files=[str(raw)], sharp=50.0), old_sig)
-    assert store.get(str(raw), Store.signature([str(raw)])) is None
+    sig = Store.signature([str(jpg), str(raw)])
+    store.put(
+        store.event_id("2025/2025-06-01-x"),
+        Shot(key=str(raw), files=[str(jpg), str(raw)], sharp=50.0),
+        sig.replace(f"v{CACHE_VERSION}|", f"{old}|", 1),
+    )
+    assert store.get(str(raw), sig) is None
     store.close()
+
+
+def test_upgrade_to_7_carries_shares_over(tmp_path: Path) -> None:
+    """Stored rel_blur and sim_keep become the shares of the new measure; abs_blur and the rest stay."""
+    path = tmp_path / "karsija.sqlite"
+    store = Store(path)
+    store.set_settings({"abs_blur": 12.5, "rel_blur": 0.302, "sim_keep": 0.909, "gap": 5.0})
+    store.commit()
+    store.db.execute("PRAGMA user_version = 6")
+    store.close()
+
+    store = Store(path)
+    assert store.get_settings() == {"abs_blur": 12.5, "rel_blur": 0.067, "sim_keep": 0.722, "gap": 5.0}
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    store.close()
+    assert Store(path).get_settings()["rel_blur"] == 0.067  # once only
 
 
 def test_put_keeps_user_decisions(tmp_path: Path) -> None:

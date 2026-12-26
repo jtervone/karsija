@@ -60,6 +60,7 @@ karsija scan ~/Kuvat --only 2025-06 --report ~/karsinta
 karsija scan --help                              # all options and thresholds
 
 karsija faces ~/Kuvat --only 2025-06             # try face-aware judging, see below
+karsija sharpness ~/Kuvat --only 2025-06         # compare the sharpness measure with the old one, see below
 
 karsija cache prune                              # cache size and what a prune would remove
 karsija cache prune --delete                     # remove the previews no current shot uses
@@ -299,11 +300,25 @@ from cdn.jsdelivr.net.
 How shots are grouped and judged depends on five thresholds. **Asetukset** (in the grid's toolbar) shows them as
 sliders, the same for every event, beside the event's sharpness as a histogram on a logarithmic axis.
 
-First, how sharpness is measured: the frame is split into 8 × 8 tiles, flat tiles (sky, blown-out areas) are
-skipped, and each tile's sharpness is its second-derivative energy in its *weakest* of four directions, so camera
-shake, which smears detail along one direction, scores low. A shot's sharpness is the mean of its sharpest ~10 % of
-tiles: a shallow depth-of-field shot with a sharp subject scores high, a missed focus has no sharp tiles. The
-number has no unit; it depends on the camera, the scene and the image size, which is why the histogram helps.
+First, how sharpness is measured: on a copy of the image scaled to 2048 px on its long edge, the frame is split into
+8 × 8 tiles, flat tiles (sky, blown-out areas) are skipped, and each tile's sharpness is its second-derivative
+energy in its *weakest* of four directions, so camera shake, which smears detail along one direction, scores low. A
+shot's sharpness is the mean of its sharpest ~10 % of tiles: a shallow depth-of-field shot with a sharp subject
+scores high, a missed focus has no sharp tiles. The number has no unit; it depends on the camera, the scene and the
+image size, which is why the histogram helps.
+
+Noise also has second-derivative energy, and at 2048 px less of it is averaged away than at a smaller size, so a
+high-ISO shot would look sharper than it is. The energy the image's noise adds is estimated from the image itself,
+from its smoothest 16 px blocks (sky, out-of-focus background, skin; blocks with clipped pixels are left out), and
+taken off every tile's. A frame filled with fine texture everywhere (foliage, gravel) has no smooth blocks, so part
+of its texture counts as noise and it scores somewhat lower than its detail would suggest. Grouping (dHash, colour
+histogram), clipping and faces still use a copy scaled to 1024 px.
+
+In a synthetic test (a 6000 px frame), a Gaussian blur of sigma 1 px keeps about 54 % of the sharp frame's score,
+against 82 % when sharpness was measured at 1024 px, and heavy noise (standard deviation 25) moves the score by about
+1 %, against doubling it at 2048 px without the noise estimate. Scores are therefore spread further apart than
+before: a slightly soft shot of a burst falls further behind its sharpest, and the shares below (`rel_blur`,
+`sim_keep`) are smaller numbers than they were.
 
 Grouping (within an event, shots in capture-time order; a shot joins the previous shot's group when both hold):
 
@@ -318,12 +333,13 @@ Judging:
 
 - **`abs_blur`** (default 10, 0–1000000): a shot sharper than this is never blurry by this rule; anything below is.
   The solid line in the histogram.
-- **`rel_blur`** (default 0.25, 0–1): a shot under this fraction of the event's median sharpness is blurry, so the
+- **`rel_blur`** (default 0.05, 0–1): a shot under this fraction of the event's median sharpness is blurry, so the
   limit follows the event (a dim indoor event has a lower median than a sunny one). The dashed line in the
   histogram, at `rel_blur` × the median; the faint dotted one is the median itself.
 - **`sim_keep`** (default 0, 0–1): in a group, the sharpest shot is *best* (unless it is blurry) and the others
   *similar*, suggested for rejection. With `sim_keep` above 0, a shot at least this fraction of the best's
-  sharpness is suggested to keep instead (e.g. 0.95 keeps shots within 5 % of the best). 0 keeps only the best.
+  sharpness is suggested to keep instead (e.g. 0.85 keeps shots that are about as sharp as the best: on the
+  synthetic test, 0.85 is a blur of sigma 0.5 px on a 6000 px frame). 0 keeps only the best.
 
 A shot is blurry when it is under either line, so the higher line decides. In the histogram the part of each bar
 under it (the shots judged blurry) is red and the caption counts them; the lines move while the sliders do. A good
@@ -340,13 +356,38 @@ version changes it). Esc or × closes the panel; a change not yet applied stays 
 The server's thresholds are its own; `scan` takes the same five as flags (`--abs-blur`, `--rel-blur`, `--gap`,
 `--hamming`, `--sim-keep`), which do not apply to the server.
 
+### After upgrading to the 2048 px measure
+
+Sharpness used to be measured at 1024 px without the noise estimate. A database from before (schema 6 or older)
+keeps its old analyses until they are replaced: every shot is analysed again on its event's next **Analysoi** (or
+`scan`), which takes as long as the first analysis did. Previews are named after the same signature, so they are
+made again too; `karsija cache prune --delete` removes the old ones afterwards. Your decisions stay. The stored
+thresholds are carried over once, when the database is upgraded to schema 7:
+
+- `abs_blur` stays as it is. The new scores are scaled so that a blurry shot scores about what it did before (on the
+  synthetic test, shots that scored 10–12 before score 10–11 now, and 23–30 score 22–39), so the threshold cuts at
+  about the same blur.
+- A stored `rel_blur` or `sim_keep` becomes the share of the new measure that cuts at about the same blur: 0.25 →
+  0.053, 0.5 → 0.165, 0.9 → 0.702, 0.95 → 0.844. The conversion was measured on synthetic images; check it on an
+  event you know (see above), the same way as when calibrating for the first time.
+- `gap` and `hamming` stay: grouping is measured as before.
+
+Until an event has been analysed again, its stored verdicts are the old ones; **Käytä** in Asetukset would judge
+its old scores with the new thresholds, so analyse first.
+
+`karsija sharpness ROOT [--only TEXT]` compares the two measures on real photos: it analyses the events one shot at
+a time with both, judges each event with each measure's default thresholds (`rel_blur` 0.25 before, 0.05 now), and
+prints the shots whose blurry verdict changed and the groups whose best changed (file names and ISO, to look at in
+the loupe which measure was right), how many shots each judged blurry below and at or above ISO 1600, and the
+analysis time per shot of both. It writes nothing.
+
 ## Faces
 
 Tile sharpness alone can prefer a portrait with a sharp background and a soft face. With a face model installed,
 the analysis also looks for faces with OpenCV's YuNet detector (`cv2.FaceDetectorYN`), offline, on a copy of the
 image scaled to 960 px on its long edge. Faces under 24 px there, and faces under a quarter of the largest face's
 area (people far behind), are left out; a shot's *face sharpness* is the mean sharpness of the rest, each measured
-over its box like a tile.
+over its box like a tile (at 2048 px, noise taken off).
 
 In a group where **every** shot has a face, the best is the one with the sharpest faces, among the shots that are
 not blurry; `sim_keep` and the *% of the best* in the reasons then compare face sharpness too. Blurry is still
@@ -381,7 +422,7 @@ analysis and face detection time per shot. It writes nothing.
 
 `<hash>` is the first 16 hex digits of the SHA-256 of the resolved library root, so every library gets its own
 database. It is separate from the `scan` command's `karsija.sqlite`, so the server's first analysis repeats the work
-even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 6), after which an
+even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 7), after which an
 older karsija can no longer open it. Events analysed before schema 3 count as analysed, at the end of the last
 finished analysis job that covered them (with no time shown when there is none). Shots whose files have disappeared
 are left out of the event; if they come back, their decisions are still there.
@@ -455,8 +496,9 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   when one of its files changes (path, size or modification time), or once a face model is installed if it was
   analysed without one (see [Faces](#faces)). It also stores the EXIF
   capture data of every shot (time, exposure, aperture, ISO, focal length, camera, lens).
-  Shots cached by an older version get their EXIF read on the next run without being analysed again.
-  The first run with this version upgrades the database (schema 6); older versions of karsija can
+  Shots analysed by a version from before the 2048 px measure are analysed again (see
+  [After upgrading](#after-upgrading-to-the-2048-px-measure)).
+  The first run with this version upgrades the database (schema 7); older versions of karsija can
   no longer open it after that.
 
 Optional actions, both on the automatic verdicts (nothing is deleted here either):
@@ -470,7 +512,7 @@ Optional actions, both on the automatic verdicts (nothing is deleted here either
   undo.
 
 The first run after upgrading imports the analyses from the old script's `cache.sqlite`; after that the old file can
-be deleted.
+be deleted. Their sharpness was measured the old way, so those shots are analysed again all the same.
 
 > Before the package, the tool was a single script run as `python karsija.py ROOT`.
 > The same flags now go after `karsija scan ROOT`.

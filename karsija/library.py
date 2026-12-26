@@ -27,7 +27,8 @@ JPEG_EXT = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".webp", ".heic"}
 HEIC_EXT = {".heic"}
 RAW_EXT = {".nef", ".nrw", ".cr2", ".cr3", ".arw", ".dng", ".orf", ".rw2", ".raf", ".pef", ".srw"}
 EVENT_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}")
-ANALYSIS_EDGE = 1024  # long edge used for all measurements
+ANALYSIS_EDGE = 1024  # long edge of the image grouped (dHash, colour histogram), checked for clipping and faces
+SHARP_EDGE = 2048  # long edge sharpness is measured at: slight blur that 1024 px hides still shows
 RAW_FLIP = {3: 3, 5: 8, 6: 6}  # LibRaw sizes.flip -> EXIF orientation (180, 90 counter-clockwise, 90 clockwise)
 
 
@@ -119,17 +120,26 @@ def source_file(primary: str, files: list[str]) -> Path:
     return Path(images[0]) if images else Path(primary)
 
 
-def load_image(path: Path) -> tuple[np.ndarray, Image.Image | None]:
-    """Return BGR image (downscaled) and the PIL image for EXIF."""
+def decode(path: Path) -> tuple[np.ndarray, Image.Image]:
+    """Upright BGR image at full size and the PIL image (as stored) for EXIF."""
     pil = open_image(path)
-    pil_rot = _apply_orientation(pil)
-    rgb = np.asarray(pil_rot.convert("RGB"))
-    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-    h, w = bgr.shape[:2]
-    scale = ANALYSIS_EDGE / max(h, w)
+    rgb = np.asarray(_apply_orientation(pil).convert("RGB"))
+    return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), pil
+
+
+def downscale(img: np.ndarray, edge: int) -> np.ndarray:
+    """``img`` with its long edge scaled down to ``edge`` pixels; a smaller image as it is."""
+    h, w = img.shape[:2]
+    scale = edge / max(h, w)
     if scale < 1:
-        bgr = cv2.resize(bgr, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-    return bgr, pil
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    return img
+
+
+def load_image(path: Path) -> tuple[np.ndarray, Image.Image | None]:
+    """Return BGR image (downscaled to ``ANALYSIS_EDGE``) and the PIL image for EXIF."""
+    bgr, pil = decode(path)
+    return downscale(bgr, ANALYSIS_EDGE), pil
 
 
 def _apply_orientation(pil: Image.Image) -> Image.Image:
