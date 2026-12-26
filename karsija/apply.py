@@ -454,17 +454,22 @@ def _live_ops(store: Store, apply_id: int, status: str, error: str, shot_id: int
     """The operations of an apply a restore reverses, newest first: those done (and, when the apply was cut short
     by a crash, the one under way then), less those whose shot was restored on its own. With ``shot_id``, only that
     shot's."""
+    # the operation under way is the first not done of the whole apply, whichever shot it belongs to
+    in_flight = (
+        store.db.execute("SELECT MIN(seq) FROM apply_ops WHERE apply_id = ? AND done = 0", (apply_id,)).fetchone()[0]
+        if status == "running" or error == INTERRUPTED
+        else None
+    )
+    # filtered in SQL: Karsitut asks for each moved shot, and an apply can have thousands of operations
     rows = store.db.execute(
-        "SELECT seq, kind, src, dst, backup, new_sha256, done, shot_id, restored FROM apply_ops WHERE apply_id = ? "
+        "SELECT seq, kind, src, dst, backup, new_sha256, shot_id FROM apply_ops "
+        "WHERE apply_id = ? AND restored IS NULL AND (done != 0 OR seq = ?) AND (? IS NULL OR shot_id = ?) "
         "ORDER BY seq DESC",
-        (apply_id,),
+        (apply_id, in_flight, shot_id, shot_id),
     ).fetchall()
-    interrupted = status == "running" or error == INTERRUPTED
-    in_flight = min((r[0] for r in rows if not r[6]), default=None) if interrupted else None
     return [
         RevOp(seq, kind, store.to_abs(src), dst and store.to_abs(dst), backup, new_sha, sid)
-        for seq, kind, src, dst, backup, new_sha, done, sid, restored in rows
-        if (done or seq == in_flight) and restored is None and (shot_id is None or sid == shot_id)
+        for seq, kind, src, dst, backup, new_sha, sid in rows
     ]
 
 
