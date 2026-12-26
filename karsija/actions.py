@@ -18,12 +18,16 @@ from karsija.analysis import Shot
 
 REJECT_DIR = "_karsitut"
 
-RATING = {"best": 5, "keep": 3, "similar": 1, "blurry": -1}
+# Every kept shot without stars of the user's own gets the same rating: higher ratings are left to the user. The best
+# of a group differs only by its label, which marks karsija's judgement.
+RATING = {"best": 3, "keep": 3, "similar": 1, "blurry": -1}
 LABEL = {"best": "Green", "keep": "", "similar": "Yellow", "blurry": "Red"}
 OWN_LABELS = {v for v in LABEL.values() if v}  # the only labels an empty label removes
 # values karsija may replace when the user's own are kept: what it writes itself, 0 (unrated) or none
 OWN_RATING_VALUES = {"", "0", *(str(v) for v in RATING.values())}
 OWN_LABEL_VALUES = {"", *OWN_LABELS}
+# what earlier versions wrote for the best (5 / Green): still karsija's own, but 5 stars only together with Green
+LEGACY_RATING_VALUES = {"Green": {"5"}}
 
 X_NS = "adobe:ns:meta/"
 RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
@@ -200,9 +204,7 @@ def _merge(text: str, rating: int, label: str, keep_user_values: bool = False) -
         raise XmpError(f"virheellinen XML ({e})") from None
 
     descriptions = _descriptions(root)
-    if keep_user_values and not (
-        _values(descriptions, "Rating") <= OWN_RATING_VALUES and _values(descriptions, "Label") <= OWN_LABEL_VALUES
-    ):
+    if keep_user_values and not _own_values(descriptions):
         raise _UserValues
     _set_property(descriptions, "Rating", str(rating))
     _set_property(descriptions, "Label", label or None, removable=OWN_LABELS)
@@ -242,6 +244,15 @@ def _descriptions(root: ET.Element) -> list[ET.Element]:
     return rdf.findall(f"{{{RDF_NS}}}Description") or [
         ET.SubElement(rdf, f"{{{RDF_NS}}}Description", {f"{{{RDF_NS}}}about": ""})
     ]
+
+
+def _own_values(descriptions: list[ET.Element]) -> bool:
+    """The rating and label in the descriptions are none, or ones karsija writes (or wrote in an earlier version)."""
+    ratings, labels = _values(descriptions, "Rating"), _values(descriptions, "Label")
+    own_ratings = set(OWN_RATING_VALUES)
+    if len(labels - {""}) == 1:
+        own_ratings |= LEGACY_RATING_VALUES.get(next(iter(labels - {""})), set())
+    return ratings <= own_ratings and labels <= OWN_LABEL_VALUES
 
 
 def _values(descriptions: list[ET.Element], name: str) -> set[str]:

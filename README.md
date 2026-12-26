@@ -226,9 +226,10 @@ open, the review keys do nothing and Esc closes it (except while the apply runs)
 - Each shot you rejected moves into the event folder's `_karsitut/`, with its RAW, its JPEG and its sidecars of both
   styles (`name.xmp`, `name.ext.xmp`).
 - Every shot with a decision (keep or reject) gets its rating and label in its XMP sidecars, merged as described in
-  [XMP sidecars](#xmp-sidecars): a reject is -1 / Red, a keep your stars or else 3 (best 5 / Green). A keep without
-  stars leaves the sidecars of a shot that hold a rating or label of your own alone; the confirmation counts those
-  shots.
+  [XMP sidecars](#xmp-sidecars): a reject is -1 / Red, a keep your stars unchanged or else 3. Every keep without
+  stars gets the same 3, whether it is the group's best or another shot you picked, so higher ratings stay yours to
+  give; the best is told apart only by its Green label. A keep without stars leaves the sidecars of a shot that hold
+  a rating or label of your own alone; the confirmation counts those shots.
 - Shots without a decision are never touched, whatever their automatic verdict (stars always come with a keep).
 - The apply's log goes into `_karsitut/` too, so the folder is made even when no shot is rejected.
 - Nothing is overwritten. A file already in `_karsitut/` under the same name, a sidecar that is not valid XMP or is
@@ -268,8 +269,10 @@ Toteuta and `scan --write-xmp` write the rating and label the same way:
   (darktable, also for the JPEG of a RAW+JPEG pair) is updated in place, keeping all its other data (edit history,
   tags, face regions). `name.xmp` is created only when the photo has no sidecar of either kind.
 - A photo whose sidecar already holds a rating or label of the user's own (anything karsija does not write itself:
-  e.g. 4 stars or Purple) is left alone and counted as such; with `scan`, `--xmp-overwrite` replaces those too. For
-  keep, an existing label is removed only if it is one karsija writes (Green, Yellow, Red).
+  e.g. 4 stars, 5 stars without Green, or Purple) is left alone and counted as such. The 5 / Green that earlier
+  versions wrote for the best of a group still counts as karsija's own and is replaced with the current values. With
+  `scan`, `--xmp-overwrite` replaces the user's own values too. For keep, an existing label is removed only if it is
+  one karsija writes (Green, Yellow, Red).
 - Lightroom and Bridge show both fields; darktable and digiKam read the stars from `xmp:Rating`, but keep their
   colour labels elsewhere (`darktable:colorlabels`, `digiKam:ColorLabel`), so karsija's label does not show there.
   darktable reads sidecars only for new images unless "look for updated XMP files on startup" is enabled (or the
@@ -470,7 +473,7 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
 
 Optional actions, both on the automatic verdicts (nothing is deleted here either):
 
-- `--write-xmp` writes the verdict to the XMP sidecars as described in [XMP sidecars](#xmp-sidecars): best = 5 /
+- `--write-xmp` writes the verdict to the XMP sidecars as described in [XMP sidecars](#xmp-sidecars): best = 3 /
   Green, keep = 3, similar = 1 / Yellow, blurry = -1 / Red. Shots that could not be analysed are left alone. If a
   write fails, the photo's sidecars already written are put back where possible; the error names any that could not
   be. Either way the photo is reported and `scan` exits with status 1.
