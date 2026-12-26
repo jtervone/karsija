@@ -443,3 +443,21 @@ def test_store_with_a_root_keeps_paths_relative(tmp_path: Path) -> None:
     assert store.db.execute("SELECT state FROM shots").fetchone() == ("moved",)
     assert store.to_abs("/elsewhere/x.json") == "/elsewhere/x.json"
     assert store.to_rel("/elsewhere/x.json") == "/elsewhere/x.json"
+
+
+def test_upgrade_to_7_records_restored_operations(tmp_path: Path) -> None:
+    path = tmp_path / "v6.sqlite"
+    v6 = SCHEMA.replace(
+        "    restored     REAL,                          -- when its shot was restored on its own (Karsitut)\n", ""
+    )
+    assert v6 != SCHEMA
+    db = sqlite3.connect(path)
+    db.executescript(v6 + "PRAGMA user_version = 6;")
+    db.execute("INSERT INTO events (id, rel_path, year, name) VALUES (1, '2025/2025-06-01-x', 2025, 'x')")
+    db.execute("INSERT INTO applies (id, event_id, status, started) VALUES (1, 1, 'done', 0)")
+    db.execute("INSERT INTO apply_ops (apply_id, seq, kind, src, done) VALUES (1, 0, 'xmp_create', 'a.xmp', 1)")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    assert store.db.execute("SELECT done, restored FROM apply_ops").fetchone() == (1, None)

@@ -275,6 +275,11 @@ class ApplyRequest(BaseModel):
     confirm_token: str
 
 
+class RestoreShotsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    shot_ids: list[int] = Field(min_length=1, max_length=10000)
+
+
 class SettingsRequest(BaseModel):
     """Thresholds to change; a field left out keeps its value, ``null`` (or the default value) puts back its
     default."""
@@ -640,6 +645,57 @@ def create_app(
                 raise HTTPException(500, str(e)) from None
             return {"apply": applies.apply_info(store, root, apply_id), **result}
 
+    @app.get("/api/events/{event_id}/moved")
+    def moved_shots(event_id: int, store: Db) -> dict[str, Any]:
+        """Karsitut: the event's shots moved into its reject folder by an apply in effect, oldest first, each as in
+        ``/api/events/{id}`` (with previews) and with ``apply_id``, ``moved_files`` (``path`` where each file is now,
+        ``size`` in bytes or null when it is found nowhere), ``size`` (their total) and ``missing``."""
+        if store.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone() is None:
+            raise HTTPException(404, "tapahtumaa ei ole")
+        info = {m["shot_id"]: m for m in applies.moved_shots(store, root, event_id)}
+        rows = shots_by_id(store, list(info))
+        rows.sort(key=lambda s: (s["taken"], s["path"]))
+        out = []
+        for shot in rows:
+            m = info[shot["id"]]
+            out.append(
+                {
+                    **shot,
+                    "apply_id": m["apply_id"],
+                    "moved_files": m["files"],
+                    "size": m["size"],
+                    "missing": m["missing"],
+                }
+            )
+        return {"shots": out, "size": sum(s["size"] for s in out)}
+
+    @app.post("/api/events/{event_id}/moved/restore")
+    def restore_moved(event_id: int, body: RestoreShotsRequest, store: Db) -> dict[str, Any]:
+        """Restore moved shots of the event one by one (``shot_ids``), leaving the rest of their applies restorable;
+        see ``apply.restore_shots``. ``409``, with nothing changed, when a shot is not a moved one of the event, a
+        name is in use or a moved file is found nowhere. ``500`` when it stops part way; run it again."""
+        with apply_lock:
+            ids = list(dict.fromkeys(body.shot_ids))
+            found = {
+                r[0]: r[1]
+                for r in store.db.execute(
+                    f"SELECT id, event_id FROM shots WHERE id IN ({', '.join('?' * len(ids))})", tuple(ids)
+                )
+            }
+            if missing := [i for i in ids if i not in found]:
+                raise HTTPException(404, f"kuvaa ei ole: {', '.join(map(str, missing))}")
+            if other := [i for i in ids if found[i] != event_id]:
+                raise HTTPException(409, f"kuva ei kuulu tapahtumaan: {', '.join(map(str, other))}")
+            try:
+                result = applies.restore_shots(store, root, ids, undone)
+            except LookupError as e:
+                raise HTTPException(404, str(e)) from None
+            except applies.ApplyConflict as e:
+                raise HTTPException(409, str(e)) from None
+            except applies.ApplyFailed as e:
+                raise HTTPException(500, str(e)) from None
+            return result
+
     @app.get("/api/shots/{shot_id}")
     def shot(shot_id: int, store: Db) -> dict[str, Any]:
         rows = query(store, f"SELECT {_SHOT_COLS}, exif, dhash FROM shots WHERE id = ?", (shot_id,))
@@ -650,14 +706,17 @@ def create_app(
     def preview_source(store: Store, shot_id: int, request: Request, tag: str, v: str | None) -> PreviewSource:
         """The shot's files, signature and response headers for a versioned preview resource ``tag``. Raises the
         ``304`` when the browser's copy (``If-None-Match``) is current."""
-        row = store.db.execute("SELECT key, files FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        row = store.db.execute("SELECT key, files, state FROM shots WHERE id = ?", (shot_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "kuvaa ei ole")
         key, files = store.to_abs(row[0]), [store.to_abs(f) for f in json.loads(row[1])]
-        if not inside_root(root, [key, *files]):
+        # a rejected shot is read from the reject folder, under the signature (and previews) of its own paths
+        moved = (applies.moved_files(store, shot_id) if row[2] == "moved" else None) or {}
+        at_key, at = moved.get(key, key), [moved.get(f, f) for f in files]
+        if not inside_root(root, [key, *files, at_key, *at]):
             raise HTTPException(403, "polku ei ole kirjastossa")
         try:
-            sig = Store.signature(files, root)
+            sig = Store.signature(files, root, at)
         except OSError:
             raise HTTPException(404, "tiedostoa ei ole") from None
         version = previews.etag(sig)
@@ -669,7 +728,7 @@ def create_app(
         }
         if etag_matches(request.headers.get("if-none-match", ""), headers["ETag"]):
             raise HTTPException(304, headers=headers)
-        return PreviewSource(key, files, sig, headers)
+        return PreviewSource(at_key, at, sig, headers)
 
     @app.get("/api/shots/{shot_id}/preview")
     def preview(

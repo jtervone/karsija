@@ -11,6 +11,10 @@ content) and in ``<event>/_karsitut/karsija-apply-<id>.json``. Restore does not 
 checks each operation against the files, so an apply cut short (a crash, a full disk) can be reversed too, and a
 restore cut short can be run again. Restore deletes nothing: the sidecars an apply created, a sidecar changed since
 the apply and the JSON log go into ``undone/<id>/`` of the cache folder.
+
+One moved shot can also be restored on its own (``restore_shots``, the Karsitut view): its operations are reversed
+the same way, and marked ``restored`` in the log, so that a restore of the whole apply later leaves them alone. The
+shot's reject decision is cleared, so the next apply does not move it again.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, write_atomic, xmp_changes, xmp_values
 from karsija.library import UnsafePath, inside_root, safe_path
@@ -367,7 +371,8 @@ def write_log(store: Store, root: Path, apply_id: int, path: Path | None = None)
     assert info is not None
     rel = _rel(root, store)
     ops = store.db.execute(
-        "SELECT seq, kind, shot_id, src, dst, backup, new_sha256, done FROM apply_ops WHERE apply_id = ? ORDER BY seq",
+        "SELECT seq, kind, shot_id, src, dst, backup, new_sha256, done, restored FROM apply_ops WHERE apply_id = ? "
+        "ORDER BY seq",
         (apply_id,),
     ).fetchall()
     data = {
@@ -383,8 +388,9 @@ def write_log(store: Store, root: Path, apply_id: int, path: Path | None = None)
                 "backup": backup,
                 "new_sha256": new,
                 "done": bool(d),
+                "restored": restored,
             }
-            for seq, kind, shot_id, src, dst, backup, new, d in ops
+            for seq, kind, shot_id, src, dst, backup, new, d, restored in ops
         ],
     }
     write_atomic(
@@ -404,10 +410,12 @@ def apply_info(store: Store, root: Path, apply_id: int) -> dict[str, Any] | None
     info["log"] = _rel(root, store)(info["log"])
     counts = store.db.execute(
         "SELECT COUNT(DISTINCT CASE WHEN kind = 'move' THEN shot_id END), SUM(kind = 'move'), SUM(kind = 'xmp_create'),"
-        " SUM(kind = 'xmp_update'), COUNT(*), SUM(done) FROM apply_ops WHERE apply_id = ?",
+        " SUM(kind = 'xmp_update'), COUNT(*), SUM(done),"
+        " COUNT(DISTINCT CASE WHEN kind = 'move' AND restored IS NOT NULL THEN shot_id END)"
+        " FROM apply_ops WHERE apply_id = ?",
         (apply_id,),
     ).fetchone()
-    keys = ("shots_moved", "files_moved", "xmp_created", "xmp_updated", "ops", "done")
+    keys = ("shots_moved", "files_moved", "xmp_created", "xmp_updated", "ops", "done", "shots_restored")
     info.update(zip(keys, (int(c or 0) for c in counts), strict=True))
     return info
 
@@ -429,13 +437,107 @@ def fail_interrupted(store: Store) -> None:
 # --------------------------------------------------------------------------- #
 # Restore
 # --------------------------------------------------------------------------- #
+@dataclass
+class RevOp:
+    """An operation of an apply's log, as a restore reverses it (paths absolute)."""
+
+    seq: int
+    kind: str
+    src: str
+    dst: str | None
+    backup: str | None
+    new_sha: str | None
+    shot_id: int
+
+
+def _live_ops(store: Store, apply_id: int, status: str, error: str, shot_id: int | None = None) -> list[RevOp]:
+    """The operations of an apply a restore reverses, newest first: those done (and, when the apply was cut short
+    by a crash, the one under way then), less those whose shot was restored on its own. With ``shot_id``, only that
+    shot's."""
+    rows = store.db.execute(
+        "SELECT seq, kind, src, dst, backup, new_sha256, done, shot_id, restored FROM apply_ops WHERE apply_id = ? "
+        "ORDER BY seq DESC",
+        (apply_id,),
+    ).fetchall()
+    interrupted = status == "running" or error == INTERRUPTED
+    in_flight = min((r[0] for r in rows if not r[6]), default=None) if interrupted else None
+    return [
+        RevOp(seq, kind, store.to_abs(src), dst and store.to_abs(dst), backup, new_sha, sid)
+        for seq, kind, src, dst, backup, new_sha, done, sid, restored in rows
+        if (done or seq == in_flight) and restored is None and (shot_id is None or sid == shot_id)
+    ]
+
+
+def _check_ops(root: Path, ops: list[RevOp]) -> None:
+    """Raise ApplyConflict, before anything changes, when a path of the operations now leads out of the library or a
+    moved file is both back in place and in the reject folder."""
+    rel = _rel(root)
+    # a moved file is renamed, so only its folders must stay in the library; a sidecar is written through
+    outside = [
+        rel(op.src)
+        for op in ops
+        if not inside_root(
+            root, [str(Path(op.src).parent), str(Path(op.dst or "").parent)] if op.kind == "move" else [op.src]
+        )
+    ]
+    if outside:
+        raise ApplyConflict(f"polku ei enää ole kirjastossa: {', '.join(outside)}")
+    both = [
+        rel(op.src)
+        for op in ops
+        if op.kind == "move" and os.path.lexists(op.src) and op.dst and os.path.lexists(op.dst)
+    ]
+    if both:
+        raise ApplyConflict(
+            f"tiedosto on sekä paikallaan että {REJECT_DIR}-kansiossa, nimi on jo käytössä: {', '.join(both)}"
+        )
+
+
+@dataclass
+class _Reversed:
+    missing: list[str] = field(default_factory=list)
+    created: list[str] = field(default_factory=list)
+    changed: list[str] = field(default_factory=list)
+    found: set[int] = field(default_factory=set)  # shots with a file back in place
+    lost: set[int] = field(default_factory=set)  # shots with a moved file found nowhere
+
+
+def _reverse(root: Path, ops: list[RevOp], keep_dir: Path, out: _Reversed) -> None:
+    """Reverse the operations (newest first), each checked against the files. Raises OSError part way."""
+    rel = _rel(root)
+    for op in ops:
+        src = Path(op.src)
+        if op.kind == "move":
+            assert op.dst is not None
+            if os.path.lexists(op.dst):
+                _move(Path(op.dst), src)
+                out.found.add(op.shot_id)
+            elif os.path.lexists(src):
+                out.found.add(op.shot_id)
+            else:
+                out.missing.append(rel(op.dst))
+                out.lost.add(op.shot_id)
+        elif op.kind == "xmp_create":
+            if os.path.lexists(src):
+                out.created.append(str(_keep(root, src, keep_dir)))
+        else:
+            now = _current(src)
+            if now == op.backup:
+                continue
+            if now is not None and sha256(now) != op.new_sha:
+                out.changed.append(str(_keep(root, src, keep_dir, copy=True)))  # changed since the apply
+            assert op.backup is not None
+            write_atomic(src, op.backup)
+
+
 def restore(store: Store, root: Path, apply_id: int, undone_dir: Path) -> dict[str, Any]:
     """Reverse an apply: its operations in reverse order, each checked against the files.
 
     A moved file goes back (unless it is already there); a sidecar gets its previous content back (one changed since
     the apply is first copied into ``undone_dir/<id>/``); a sidecar the apply created moves into ``undone_dir/<id>/``,
     and so does the apply's log. Operations the apply did not get to are skipped; when it was cut short (a crash),
-    the one under way then is checked against the files too.
+    the one under way then is checked against the files too. The operations of a shot restored on its own
+    (``restore_shots``) are left alone.
 
     Raises LookupError for an unknown apply and ApplyConflict, before changing anything, when it is undone already,
     a newer apply of the event is not, a file and its moved copy both exist, or a path now leads out of the library.
@@ -458,75 +560,22 @@ def restore(store: Store, root: Path, apply_id: int, undone_dir: Path) -> dict[s
         "SELECT 1 FROM applies WHERE event_id = ? AND id > ? AND status != 'undone'", (event_id, apply_id)
     ).fetchone():
         raise ApplyConflict("tapahtumalla on uudempi toteutus; palauta se ensin")
-    rows = store.db.execute(
-        "SELECT seq, kind, src, dst, backup, new_sha256, done, shot_id FROM apply_ops WHERE apply_id = ? "
-        "ORDER BY seq DESC",
-        (apply_id,),
-    ).fetchall()
-    interrupted = status == "running" or error == INTERRUPTED
-    in_flight = min((r[0] for r in rows if not r[6]), default=None) if interrupted else None
-    ops = [
-        (kind, store.to_abs(src), dst and store.to_abs(dst), backup, new_sha, shot_id)
-        for seq, kind, src, dst, backup, new_sha, done, shot_id in rows
-        if done or seq == in_flight
-    ]
-    rel = _rel(root)
-
-    # a moved file is renamed, so only its folders must stay in the library; a sidecar is written through
-    outside = [
-        rel(src)
-        for kind, src, dst, _, _, _ in ops
-        if not inside_root(root, [str(Path(src).parent), str(Path(dst).parent)] if kind == "move" else [src])
-    ]
-    if outside:
-        raise ApplyConflict(f"polku ei enää ole kirjastossa: {', '.join(outside)}")
-    both = [
-        rel(src) for kind, src, dst, _, _, _ in ops if kind == "move" and os.path.lexists(src) and os.path.lexists(dst)
-    ]
-    if both:
-        raise ApplyConflict(f"tiedosto on sekä paikallaan että {REJECT_DIR}-kansiossa: {', '.join(both)}")
+    ops = _live_ops(store, apply_id, status, error)
+    _check_ops(root, ops)
 
     keep_dir = undone_dir / str(apply_id)
-    missing: list[str] = []
-    created: list[str] = []
-    changed: list[str] = []
-    found: set[int] = set()  # shots with a file back in place
-    lost: set[int] = set()  # shots with a moved file found nowhere
+    out = _Reversed()
     try:
-        for kind, src, dst, backup, new_sha, shot_id in ops:
-            src_p = Path(src)
-            if kind == "move":
-                if os.path.lexists(dst):
-                    _move(Path(dst), src_p)
-                    found.add(shot_id)
-                elif os.path.lexists(src):
-                    found.add(shot_id)
-                else:
-                    missing.append(rel(dst))
-                    lost.add(shot_id)
-            elif kind == "xmp_create":
-                if os.path.lexists(src_p):
-                    created.append(str(_keep(root, src_p, keep_dir)))
-            else:
-                now = _current(src_p)
-                if now == backup:
-                    continue
-                if now is not None and sha256(now) != new_sha:
-                    changed.append(str(_keep(root, src_p, keep_dir, copy=True)))  # changed since the apply
-                write_atomic(src_p, backup)
+        _reverse(root, ops, keep_dir, out)
     except OSError as e:
-        store.db.rollback()
-        error = f"palautus keskeytyi: {e.strerror or e}{f': {e.filename}' if e.filename else ''}; yritä uudelleen"
-        store.db.execute("UPDATE applies SET error = ? WHERE id = ?", (error, apply_id))
-        store.commit()
-        raise ApplyFailed(apply_id, error) from e
+        _restore_failed(store, apply_id, e)
     store.db.execute(
         "UPDATE shots SET state = 'present' WHERE state = 'moved' AND id IN "
-        "(SELECT shot_id FROM apply_ops WHERE apply_id = ? AND kind = 'move')",
+        "(SELECT shot_id FROM apply_ops WHERE apply_id = ? AND kind = 'move' AND restored IS NULL)",
         (apply_id,),
     )
     # a shot none of whose files was found stays out of the grid, as the next analysis would leave it
-    store.db.executemany("UPDATE shots SET state = 'missing' WHERE id = ?", [(i,) for i in lost - found])
+    store.db.executemany("UPDATE shots SET state = 'missing' WHERE id = ?", [(i,) for i in out.lost - out.found])
     store.db.execute(
         "UPDATE applies SET status = 'undone', error = '', undone_at = ? WHERE id = ?", (time.time(), apply_id)
     )
@@ -538,12 +587,146 @@ def restore(store: Store, root: Path, apply_id: int, undone_dir: Path) -> dict[s
         except OSError:
             pass
     return {
-        "missing": missing,
-        "created": created,
-        "changed": changed,
+        "missing": out.missing,
+        "created": out.created,
+        "changed": out.changed,
         "log": log_dest and str(log_dest),
         "undone_dir": str(keep_dir),
     }
+
+
+def _restore_failed(store: Store, apply_id: int, e: OSError) -> NoReturn:
+    store.db.rollback()
+    error = f"palautus keskeytyi: {e.strerror or e}{f': {e.filename}' if e.filename else ''}; yritä uudelleen"
+    store.db.execute("UPDATE applies SET error = ? WHERE id = ?", (error, apply_id))
+    store.commit()
+    raise ApplyFailed(apply_id, error) from e
+
+
+# --------------------------------------------------------------------------- #
+# Karsitut: the moved shots of an event, restored one by one
+# --------------------------------------------------------------------------- #
+def _moving_apply(store: Store, shot_id: int) -> tuple[int, list[RevOp]] | None:
+    """The apply whose move of the shot is in effect (the newest not undone, with a move of the shot not restored on
+    its own) and the shot's operations in it, newest first. None when there is none."""
+    rows = store.db.execute(
+        "SELECT DISTINCT a.id, a.status, a.error FROM apply_ops o JOIN applies a ON a.id = o.apply_id "
+        "WHERE o.shot_id = ? AND o.kind = 'move' AND o.restored IS NULL AND a.status != 'undone' ORDER BY a.id DESC",
+        (shot_id,),
+    ).fetchall()
+    for apply_id, status, error in rows:
+        ops = _live_ops(store, apply_id, status, error, shot_id)
+        if any(op.kind == "move" for op in ops):
+            return apply_id, ops
+    return None
+
+
+def moved_files(store: Store, shot_id: int) -> dict[str, str] | None:
+    """Where the files of a moved shot are now: each file of the shot (absolute) -> its moved copy in the reject
+    folder, or the file itself when the copy is not there. None when no apply in effect moved the shot."""
+    found = _moving_apply(store, shot_id)
+    if found is None:
+        return None
+    moves = {op.src: op.dst for op in found[1] if op.kind == "move" and op.dst}
+    return {src: dst if os.path.lexists(dst) else src for src, dst in moves.items()}
+
+
+def moved_shots(store: Store, root: Path, event_id: int) -> list[dict[str, Any]]:
+    """The event's moved shots: ``shot_id``, ``apply_id`` (the apply that moved it), ``files`` (``path`` where the
+    file is now, relative to the root, and its ``size`` in bytes, None when it is found nowhere), ``size`` (their
+    total) and ``missing`` (moved files found nowhere)."""
+    rel = _rel(root)
+    out = []
+    ids = [r[0] for r in store.db.execute("SELECT id FROM shots WHERE event_id = ? AND state = 'moved'", (event_id,))]
+    for shot_id in ids:
+        found = _moving_apply(store, shot_id)
+        if found is None:
+            continue
+        files: list[dict[str, Any]] = []
+        for op in reversed(found[1]):
+            if op.kind != "move" or op.dst is None:
+                continue
+            at = op.dst if os.path.lexists(op.dst) else op.src
+            try:
+                size: int | None = os.lstat(at).st_size
+            except OSError:
+                size = None
+            files.append({"path": rel(op.dst if size is None else at), "size": size})
+        out.append(
+            {
+                "shot_id": shot_id,
+                "apply_id": found[0],
+                "files": files,
+                "size": sum(f["size"] or 0 for f in files),
+                "missing": [f["path"] for f in files if f["size"] is None],
+            }
+        )
+    return out
+
+
+def restore_shots(store: Store, root: Path, shot_ids: list[int], undone_dir: Path) -> dict[str, Any]:
+    """Restore moved shots on their own: each shot's operations in the apply that moved it, reversed as ``restore``
+    does (its files back, its sidecars with their earlier content, the sidecars the apply created into
+    ``undone_dir/<apply id>/``). The operations are marked ``restored``, so the rest of the apply can still be
+    restored, and the shot's decision is cleared: it is back in the grid without one, and the next apply leaves it
+    alone. The apply's JSON log is written again with the marks.
+
+    Raises LookupError for an unknown shot and ApplyConflict, before changing anything, when a shot is not moved by an
+    apply in effect, a file of it is both in place and in the reject folder (a name in use), a moved file is found
+    nowhere, or a path now leads out of the library. Raises ApplyFailed when an operation fails; what was restored
+    stays restored, and it can be run again.
+
+    Returns ``restored`` (the shot ids), and as absolute paths ``created`` (the sidecars the apply had created, now
+    in the undone folder) and ``changed`` (copies of sidecars changed since the apply).
+    """
+    if not shot_ids:
+        raise ApplyConflict("valitse palautettavat kuvat")
+    rel = _rel(root)
+    plans: list[tuple[int, int, list[RevOp]]] = []
+    for shot_id in dict.fromkeys(shot_ids):
+        row = store.db.execute("SELECT state FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        if row is None:
+            raise LookupError(f"kuvaa {shot_id} ei ole")
+        found = _moving_apply(store, shot_id) if row[0] == "moved" else None
+        if found is None:
+            raise ApplyConflict(f"kuva {shot_id} ei ole karsittu toteutuksella, jonka voi palauttaa")
+        _check_ops(root, found[1])
+        if missing := [
+            rel(op.dst)
+            for op in found[1]
+            if op.kind == "move" and op.dst and not os.path.lexists(op.dst) and not os.path.lexists(op.src)
+        ]:
+            raise ApplyConflict(f"siirrettyä tiedostoa ei löydy: {', '.join(missing)}")
+        plans.append((shot_id, found[0], found[1]))
+
+    out = _Reversed()
+    done: list[int] = []
+    for shot_id, apply_id, ops in plans:
+        try:
+            _reverse(root, ops, undone_dir / str(apply_id), out)
+        except OSError as e:
+            # not stored in the apply's error: that tells restore whether the apply itself was cut short
+            store.db.rollback()
+            raise ApplyFailed(
+                apply_id,
+                f"palautus keskeytyi: {e.strerror or e}{f': {e.filename}' if e.filename else ''}; yritä uudelleen",
+            ) from e
+        now = time.time()
+        store.db.executemany(
+            "UPDATE apply_ops SET restored = ? WHERE apply_id = ? AND seq = ?", [(now, apply_id, op.seq) for op in ops]
+        )
+        store.db.execute(
+            "UPDATE shots SET state = 'present', user_verdict = NULL, rating = NULL, decided_at = NULL WHERE id = ?",
+            (shot_id,),
+        )
+        store.forget_decisions([shot_id])
+        store.commit()
+        done.append(shot_id)
+        try:
+            write_log(store, root, apply_id)
+        except OSError:
+            pass  # the database has it all; the file is a copy for reading by hand
+    return {"restored": done, "created": out.created, "changed": out.changed}
 
 
 def _move_log(store: Store, root: Path, apply_id: int, log: Path, keep_dir: Path) -> Path | None:

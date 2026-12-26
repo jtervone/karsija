@@ -2,6 +2,7 @@
 import { ApplyDialog, ApplyHistory } from './apply.js';
 import { Compare, MAX_PANES, bestFirst, comparable, comparableGroup, stepWithin } from './compare.js';
 import { Grid, groupBest } from './grid.js';
+import { Karsitut } from './karsitut.js';
 import { ShortcutHelp, useKeys } from './keys.js';
 import { Loupe } from './loupe.js';
 import { CANDIDATE, Order, filterGroups, rateFields, useReview } from './review.js';
@@ -361,6 +362,8 @@ export function EventView({ route, version: jobsVersion }) {
           best=${best.get(currentGroup.key)} position=${comparePosition(order, current, filters)} keys=${viewKeys}
           next=${nextGroup ? bestFirst(nextGroup.ids, shots).slice(0, MAX_PANES) : []} onPick=${setCursor}
           notify=${review.notify} />`)}
+    ${data && route.view === 'event' && html`<${Karsitut} eventId=${eventId} version=${version}
+      onChanged=${changed} />`}
     ${data && route.view === 'event' && html`<${ApplyHistory} eventId=${eventId} version=${version}
       onChanged=${changed} />`}
     ${help && html`<${ShortcutHelp} onClose=${() => setHelp(false)} />`}
