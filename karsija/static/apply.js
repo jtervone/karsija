@@ -35,15 +35,18 @@ export function planSummary(plan) {
 
 /**
  * One apply of the history: `siirretty 3 kuvaa, kirjoitettu 8 XMP:tä`, with `dir` `siirretty 3 kuvaa kansioon
- * <dir>, …`. An apply that did not finish says how far it got: `keskeytyi: tehty 4 / 11 toimenpiteestä`.
+ * <dir>, …`, and `…, 1 kuva palautettu erikseen` while shots restored from Karsitut count. An apply that did not
+ * finish says how far it got: `keskeytyi: tehty 4 / 11 toimenpiteestä`.
  */
 export function applyText(a, dir = null) {
   if (a.status === 'failed' || a.status === 'running') {
     return `${a.status === 'failed' ? 'keskeytyi' : 'kesken'}: tehty ${fmt(a.done)} / ${count(a.ops, 'toimenpide',
       'toimenpiteestä')}`;
   }
+  const restored = a.shots_restored && a.status !== 'undone'
+    ? `, ${count(a.shots_restored, 'kuva', 'kuvaa')} palautettu erikseen` : '';
   return `siirretty ${count(a.shots_moved, 'kuva', 'kuvaa')}${dir && a.shots_moved ? ` kansioon ${dir}` : ''}, `
-    + `kirjoitettu ${count(a.xmp_created + a.xmp_updated, 'XMP', 'XMP:tä')}`;
+    + `kirjoitettu ${count(a.xmp_created + a.xmp_updated, 'XMP', 'XMP:tä')}${restored}`;
 }
 
 /**

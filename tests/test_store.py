@@ -585,7 +585,7 @@ def test_values_karsija_writes_are_not_the_users_own(xmp_lib: tuple[Store, Path,
     assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (4, "Green")
 
 
-def test_upgrade_to_7_adds_the_sidecar_columns(tmp_path: Path) -> None:
+def test_upgrade_to_8_adds_the_sidecar_columns(tmp_path: Path) -> None:
     path = tmp_path / "karsija.sqlite"
     db = sqlite3.connect(path)
     schema = re.sub(r",\s*xmp_sig[^;]*?xmp_error\s+TEXT NOT NULL DEFAULT ''\s+-- [^\n]*\n", "\n", SCHEMA)
@@ -593,7 +593,7 @@ def test_upgrade_to_7_adds_the_sidecar_columns(tmp_path: Path) -> None:
     db.executescript(schema)
     db.execute("INSERT INTO events (id, rel_path, year, name) VALUES (1, '2025/2025-06-01-x', 2025, 'x')")
     db.execute("INSERT INTO shots (event_id, key, files, sig) VALUES (1, '2025/2025-06-01-x/a.jpg', '[]', 's')")
-    db.execute("PRAGMA user_version = 6")
+    db.execute("PRAGMA user_version = 7")
     db.commit()
     db.close()
     store = Store(path)
@@ -674,3 +674,39 @@ def test_folder_changes(tmp_path: Path) -> None:
 
     with pytest.raises(OSError):
         folder_changes(root, root / "2025" / "2025-06-02-gone", shots)
+
+
+def test_upgrade_to_7_records_restored_operations(tmp_path: Path) -> None:
+    path = tmp_path / "v6.sqlite"
+    v6 = SCHEMA.replace(
+        "    restored     REAL,                          -- when its shot was restored on its own (Karsitut)\n", ""
+    )
+    assert v6 != SCHEMA
+    db = sqlite3.connect(path)
+    db.executescript(v6 + "PRAGMA user_version = 6;")
+    db.execute("INSERT INTO events (id, rel_path, year, name) VALUES (1, '2025/2025-06-01-x', 2025, 'x')")
+    db.execute("INSERT INTO applies (id, event_id, status, started) VALUES (1, 1, 'done', 0)")
+    db.execute("INSERT INTO apply_ops (apply_id, seq, kind, src, done) VALUES (1, 0, 'xmp_create', 'a.xmp', 1)")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    assert store.db.execute("SELECT done, restored FROM apply_ops").fetchone() == (1, None)
+
+
+def test_what_a_shot_restored_on_its_own_had_written_is_the_users_own(xmp_lib: tuple[Store, Path, Path]) -> None:
+    """Karsitut restored one shot: the content its apply wrote (put back by the user, say) is no longer karsija's."""
+    store, _root, event = xmp_lib
+    text = write_xmp(event / "a.xmp", 4)
+    store.db.execute("INSERT INTO applies (id, event_id, status, started) VALUES (1, 1, 'done', 0)")
+    store.db.execute(
+        "INSERT INTO apply_ops (apply_id, seq, kind, shot_id, src, new_sha256, done) "
+        "VALUES (1, 0, 'xmp_update', 1, '2025/2025-06-01-x/a.xmp', ?, 1)",
+        (hashlib.sha256(text.encode()).hexdigest(),),
+    )
+    store.refresh_xmp([str(event / "a.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (None, "")
+    store.db.execute("UPDATE apply_ops SET restored = 1")
+    store.db.execute("UPDATE shots SET xmp_sig = ''")  # the restore rewrites the sidecar: read again
+    store.refresh_xmp([str(event / "a.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (4, "")

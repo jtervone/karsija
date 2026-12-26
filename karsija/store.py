@@ -23,7 +23,7 @@ analysis whenever the sidecars changed (``refresh_xmp``); a rating of 1-5 keeps 
 rejection (``analysis.judge``).
 
 ``applies`` and ``apply_ops`` log what the server's Toteuta did in the library, so
-Palauta karsitut can reverse it (see ``apply.py``).
+Palauta karsitut can reverse it, or one moved shot be restored on its own (see ``apply.py``).
 
 Paths are stored relative to the library root (``shots.key``, ``shots.files``, the paths in ``shots.sig``,
 ``apply_ops.src``/``dst`` and ``applies.log``), so a moved library keeps its decisions, thresholds and apply history.
@@ -63,7 +63,7 @@ from karsija.library import EVENT_DIR_RE, JPEG_EXT, group_shots, inside_root, re
 
 CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 XMP_SIG_VERSION = 1  # shots.xmp_sig: a new version reads every sidecar again
 MAX_SIDECAR = 16 * 1024 * 1024  # bytes: a larger "sidecar" is not read
 
@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS apply_ops (         -- logged before they are carried
     backup       TEXT,                          -- xmp_update: the sidecar's content before
     new_sha256   TEXT,                          -- xmp ops: SHA-256 of the content written
     done         INTEGER NOT NULL DEFAULT 0,
+    restored     REAL,                          -- when its shot was restored on its own (Karsitut)
     UNIQUE (apply_id, seq)
 );
 CREATE TABLE IF NOT EXISTS meta (
@@ -320,6 +321,8 @@ class Store:
             self._upgrade_to_6()
         if version in (1, 2, 3, 4, 5, 6):
             self._upgrade_to_7()
+        if version in (1, 2, 3, 4, 5, 6, 7):
+            self._upgrade_to_8()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -430,7 +433,14 @@ class Store:
         self.db.commit()
 
     def _upgrade_to_7(self) -> None:
-        """Schema 7 keeps the rating and label of the user's own in a shot's sidecars. They are read at the next
+        """Schema 7 records the operations of an apply whose shot was restored on its own (``apply_ops.restored``)."""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(apply_ops)")}
+        if cols and "restored" not in cols:  # no table yet: SCHEMA makes it with the column
+            self.db.execute("ALTER TABLE apply_ops ADD COLUMN restored REAL")
+        self.db.commit()
+
+    def _upgrade_to_8(self) -> None:
+        """Schema 8 keeps the rating and label of the user's own in a shot's sidecars. They are read at the next
         analysis (``refresh_xmp``), without analysing the images again."""
         if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shots'").fetchone():
             return
@@ -454,14 +464,17 @@ class Store:
         return path if self.root is None or not path else str(self.root / path)
 
     @staticmethod
-    def signature(files: list[str], root: Path | None = None) -> str:
+    def signature(files: list[str], root: Path | None = None, at: list[str] | None = None) -> str:
         """Cache key: path + size + mtime of every file of the shot, the path relative to ``root`` if given (as the
         store keeps it: a moved library is not analysed again).
+
+        ``at``: where each file is now, when that is not its path (a rejected shot in the reject folder): its size and
+        mtime are read there, so a moved shot keeps the signature, and the previews, it had before the move.
 
         A shot without a JPEG has its own version: its analyses (and previews) changed when RAW orientation was
         applied, while JPEG and RAW+JPEG shots, including those imported from the old cache, stay valid.
         """
-        return _signature([(rel_path(root, f), os.stat(f)) for f in files])
+        return _signature([(rel_path(root, f), os.stat(now)) for f, now in zip(files, at or files, strict=True)])
 
     def event_id(self, rel_path: str) -> int:
         """Return the id of an event folder (``YYYY/YYYY-MM-DD...`` relative to the root), creating it if needed."""
@@ -684,10 +697,11 @@ class Store:
         self, sidecar: Path, text: str, rating: int | None, label: str, user_rating: int | None = None
     ) -> bool:
         """The rating and label of a sidecar are ones karsija wrote, not the user's own: none at all, a pair only
-        karsija's verdicts give (5 / Green, 1 / Yellow, -1 / Red, as ``scan --write-xmp`` writes them), a sidecar
-        exactly as karsija creates one for its values (``scan --write-xmp`` or an apply on a shot without one), the
-        very content an apply that is not restored wrote into it, or, in a sidecar such an apply last wrote and another
-        program has rewritten since, values that apply would write (``user_rating``: the shot's stars in karsija)."""
+        karsija's verdicts give (``OWN_PAIRS``, as ``scan --write-xmp`` writes them), a sidecar exactly as karsija
+        creates one for its values (``scan --write-xmp`` or an apply on a shot without one), the very content an apply
+        wrote into it that is not restored (nor its shot on its own), or, in a sidecar such an apply last wrote and
+        another program has rewritten since, values that apply would write (``user_rating``: the shot's stars in
+        karsija)."""
         if not rating and not label:
             return True
         if (rating, label) in OWN_PAIRS:
@@ -695,7 +709,8 @@ class Store:
         if rating is not None and text == new_sidecar(rating, label):
             return True
         ops = self.db.execute(
-            "SELECT o.new_sha256, a.status FROM apply_ops o JOIN applies a ON a.id = o.apply_id "
+            "SELECT o.new_sha256, CASE WHEN o.restored IS NULL THEN a.status ELSE 'undone' END "
+            "FROM apply_ops o JOIN applies a ON a.id = o.apply_id "
             "WHERE o.src = ? AND o.kind IN ('xmp_create', 'xmp_update') AND o.done = 1 ORDER BY a.id DESC, o.seq DESC",
             (self.to_rel(sidecar),),
         ).fetchall()
