@@ -60,6 +60,7 @@ karsija scan ~/Kuvat --only 2025-06 --report ~/karsinta
 karsija scan --help                              # all options and thresholds
 
 karsija faces ~/Kuvat --only 2025-06             # try face-aware judging, see below
+karsija sharpness ~/Kuvat --only 2025-06         # compare the sharpness measure with the old one, see below
 
 karsija cache prune                              # cache size and what a prune would remove
 karsija cache prune --delete                     # remove the previews no current shot uses
@@ -112,9 +113,14 @@ in a box, single shots without one. A card's colour is the automatic verdict (gr
 red blurry, purple error), with its suggestion (*→ pidä* / *→ hylkää*), the reason and the sharpness (in a group
 also as % of the group's sharpest). Your own decision is a badge in the corner (✓ kept, ✕ rejected and dimmed) and
 the stars at the bottom; without one, the suggestion stands. **Vain ehdokkaat** shows only shots judged similar or
-blurry, **Vain ryhmät** only groups of more than one shot, **Vain tarkastamattomat** only shots without a decision
-(a shot decided meanwhile stays until the filters change or the event reloads, e.g. when an analysis ends). A click
-picks a shot, a double-click opens it (like Enter). The whole event can be reviewed with the keyboard (see
+blurry, **Vain ryhmät** only groups of more than one shot, **Vain tarkastamattomat** only shots without a decision,
+**Vain hylätyt** only shots you rejected and **Vain pidetyt** only shots you kept (stars count as a keep). The
+filters also choose the shots the loupe and Vertailu step through, and the position there names the active ones. A
+shot whose decision changes meanwhile stays until the filters change or the event reloads (e.g. when an analysis
+ends), so the cursor does not jump away from it. A shot is either undecided, rejected or kept, so Vain
+tarkastamattomat, Vain hylätyt and Vain pidetyt exclude each other: switching one on switches the others off, and the
+page says so. The other filters combine freely, e.g. Vain ehdokkaat with Vain pidetyt for the candidates you kept. A
+click picks a shot, a double-click opens it (like Enter). The whole event can be reviewed with the keyboard (see
 [Keyboard shortcuts](#keyboard-shortcuts)).
 
 Decisions show at once and are saved in the background, one at a time in the order they were made. A decision the
@@ -138,8 +144,9 @@ last one. Stars, 0 and U do not move: stars are often changed again right away. 
 it undoes. The setting is off at first and is remembered by the browser (its `localStorage`, per address, so the
 same `--port` keeps it).
 
-The toolbar also has **Asetukset** (see [Calibrating thresholds](#calibrating-thresholds)) and **Toteuta**, and
-under the grid **Toteutukset** lists the event's applies (see [Safety model](#safety-model)).
+The toolbar also has **Asetukset** (see [Calibrating thresholds](#calibrating-thresholds)) and **Toteuta**. Under
+the grid, **Karsitut** shows the shots an apply moved out of the event, from where single ones can be restored (see
+[Karsitut](#karsitut)), and **Toteutukset** lists the event's applies (see [Safety model](#safety-model)).
 
 ### Loupe
 
@@ -234,12 +241,12 @@ In `karsija serve`:
   restoring moves the files back and sets the sidecars the apply created aside in `~/.cache/karsija/undone/`.
 - **Decisions live only in the server's database** until you apply them. Reviewing, analysing and changing the
   thresholds never touch the library; the server writes into it only when an event is applied (Toteuta) or
-  restored (Palauta karsitut).
+  restored (Palauta karsitut, or single shots from Karsitut).
 - **Only reviewed shots are applied.** Shots without a decision of your own (keep or reject) are never touched,
   whatever their automatic verdict. Stars count as a keep, so a shot you gave stars is always applied.
 - **Rejects go to `_karsitut/`** in the event folder, together with their RAW, JPEG and sidecars.
 - **XMP is merged, not replaced**: only the rating and label are written, everything else in the sidecar stays.
-- **Every apply is logged and can be reversed** with Palauta karsitut.
+- **Every apply is logged and can be reversed** with Palauta karsitut, or one shot at a time from Karsitut.
 - **The server listens on loopback only** by default.
 
 `karsija scan` never moves photos. Its `--write-xmp` is the one exception to the rules above: it writes the automatic
@@ -266,6 +273,9 @@ open, the review keys do nothing and Esc closes it (except while the apply runs)
   read-only, a file of the shot that has gone (analyse the event again), or a `_karsitut` that is a symlink or not
   a folder, is listed as a conflict with what to do. Toteuta cannot be confirmed until it is fixed; **Tarkista
   uudelleen** then checks the plan again. Nor can it while an analysis of the event is queued or running.
+- **Näytä hylätyt kuvat** (shown when some shot would move) closes the dialog and switches the grid to Vain hylätyt
+  alone, so the rejects can be looked through once more as images (and changed, e.g. with P) before Toteuta. Vain
+  hylätyt off shows every shot again.
 - If the files or decisions change between the confirmation and the click (another tab, another program), the
   server refuses with *suunnitelma on muuttunut* and nothing changes; check the plan again. If an apply fails part
   way (a full disk), the dialog says so, and the apply is in the history below, from where it can be restored.
@@ -282,7 +292,7 @@ the sidecars get their earlier content back, and the sidecars the apply created 
 sidecar changed since the apply (e.g. in darktable) is copied there before its earlier content is written back.
 Nothing is deleted; `_karsitut/` is removed only if the apply made it and it is empty again. A shot none of whose
 moved files is found (deleted by hand) is left out of the grid. Only the newest apply of an event not yet restored
-can be restored, so restore them newest first. A file the apply was to write through a path that now leads out of
+can be restored, so restore them newest first; to get single shots back, use [Karsitut](#karsitut). A file the apply was to write through a path that now leads out of
 the library (a symlink put there since) stops the restore before it changes anything. Your decisions stay as they
 were (though Ctrl+Z still cannot undo them), so the event can be applied again.
 
@@ -290,6 +300,28 @@ Every operation is logged before anything changes, in the server's database and 
 `<event>/_karsitut/karsija-apply-<id>.json` (with each sidecar's earlier content), so an apply cut short by a crash
 or a full disk can still be restored: restore checks each operation against the files rather than trusting the log.
 A restore cut short can be run again.
+
+### Karsitut
+
+Under the grid, **Karsitut** (folded; it shows the count and their size on disk) lists the event's shots that an
+apply moved into `_karsitut/`, each with its preview, its size on disk (RAW, JPEG and sidecars together) and a
+checkbox. A preview that is not in the cache (e.g. removed by `cache prune`) is made from the moved file. **Palauta
+valitut** restores the selected shots on their own, without undoing the rest of their apply:
+
+- Each shot's RAW, JPEG and sidecars move back, and the sidecars get their content from before the apply, just as
+  Palauta karsitut would do for them: a sidecar the apply created moves into `~/.cache/karsija/undone/<id>/`, and one
+  changed since the apply is copied there before its earlier content is written back. Nothing is deleted.
+- Nothing is overwritten. If a file of a shot is in the event folder again under the same name (or a moved file is
+  found nowhere), the restore says which and changes nothing, for any of the selected shots. A shot with a moved
+  file found nowhere is marked *puuttuu* and cannot be selected (Palauta karsitut brings back the files it finds).
+- Sidecars set aside are named with their folder in the message (*Kansio: …*).
+- The shot's reject decision is cleared: it is back in the grid without a decision (and with sidecars as before the
+  apply), so the next Toteuta leaves it alone until you decide again. Ctrl+Z does not bring the reject back.
+- It is logged: the operations restored are marked with the time in the server's database and in the apply's JSON
+  log, and **Toteutukset** counts the shots restored this way (*1 kuva palautettu erikseen*).
+- **Palauta karsitut** still reverses the rest of the apply afterwards; it leaves the shots restored on their own,
+  and any change you have made to them since, alone. A restored shot that you reject and apply again belongs to the
+  new apply.
 
 ### XMP sidecars
 
@@ -332,11 +364,25 @@ from cdn.jsdelivr.net.
 How shots are grouped and judged depends on five thresholds. **Asetukset** (in the grid's toolbar) shows them as
 sliders, the same for every event, beside the event's sharpness as a histogram on a logarithmic axis.
 
-First, how sharpness is measured: the frame is split into 8 × 8 tiles, flat tiles (sky, blown-out areas) are
-skipped, and each tile's sharpness is its second-derivative energy in its *weakest* of four directions, so camera
-shake, which smears detail along one direction, scores low. A shot's sharpness is the mean of its sharpest ~10 % of
-tiles: a shallow depth-of-field shot with a sharp subject scores high, a missed focus has no sharp tiles. The
-number has no unit; it depends on the camera, the scene and the image size, which is why the histogram helps.
+First, how sharpness is measured: on a copy of the image scaled to 2048 px on its long edge, the frame is split into
+8 × 8 tiles, flat tiles (sky, blown-out areas) are skipped, and each tile's sharpness is its second-derivative
+energy in its *weakest* of four directions, so camera shake, which smears detail along one direction, scores low. A
+shot's sharpness is the mean of its sharpest ~10 % of tiles: a shallow depth-of-field shot with a sharp subject
+scores high, a missed focus has no sharp tiles. The number has no unit; it depends on the camera, the scene and the
+image size, which is why the histogram helps.
+
+Noise also has second-derivative energy, and at 2048 px less of it is averaged away than at a smaller size, so a
+high-ISO shot would look sharper than it is. The energy the image's noise adds is estimated from the image itself,
+from its smoothest 16 px blocks (sky, out-of-focus background, skin; blocks with clipped pixels are left out), and
+taken off every tile's. A frame filled with fine texture everywhere (foliage, gravel) has no smooth blocks, so part
+of its texture counts as noise and it scores somewhat lower than its detail would suggest. Grouping (dHash, colour
+histogram), clipping and faces still use a copy scaled to 1024 px.
+
+In a synthetic test (a 6000 px frame), a Gaussian blur of sigma 1 px keeps about 54 % of the sharp frame's score,
+against 82 % when sharpness was measured at 1024 px, and heavy noise (standard deviation 25) moves the score by about
+1 %, against doubling it at 2048 px without the noise estimate. Scores are therefore spread further apart than
+before: a slightly soft shot of a burst falls further behind its sharpest, and the shares below (`rel_blur`,
+`sim_keep`) are smaller numbers than they were.
 
 Grouping (within an event, shots in capture-time order; a shot joins the group of the previous shot of the same
 camera when both hold):
@@ -357,17 +403,18 @@ Judging:
 
 - **`abs_blur`** (default 10, 0–1000000): a shot sharper than this is never blurry by this rule; anything below is.
   The solid line in the histogram.
-- **`rel_blur`** (default 0.25, 0–1): a shot under this fraction of the event's median sharpness is blurry, so the
+- **`rel_blur`** (default 0.05, 0–1): a shot under this fraction of the event's median sharpness is blurry, so the
   limit follows the event (a dim indoor event has a lower median than a sunny one). The dashed line in the
   histogram, at `rel_blur` × the median; the faint dotted one is the median itself.
 - **`sim_keep`** (default 0, 0–1): in a group, the sharpest shot is *best* (unless it is blurry) and the others
   *similar*, suggested for rejection. With `sim_keep` above 0, a shot at least this fraction of the best's
-  sharpness is suggested to keep instead (e.g. 0.95 keeps shots within 5 % of the best). 0 keeps only the best.
+  sharpness is suggested to keep instead (e.g. 0.85 keeps shots that are about as sharp as the best: on the
+  synthetic test, 0.85 is a blur of sigma 0.5 px on a 6000 px frame). 0 keeps only the best.
 
 Exposure can pick the best too, from the clipping already measured (blown highlights plus crushed shadows, as a
-share of the frame; nothing is analysed again): among the shots of a group at least 95 % as sharp as the sharpest,
+share of the frame; nothing is analysed again): among the shots of a group at least 85 % as sharp as the sharpest,
 the least clipped one is *best* if it clips at least 2 percentage points less than the sharpest. A clearly sharper
-shot (the others under 95 % of it) still wins however much it clips, a small difference in clipping does not override
+shot (the others under 85 % of it) still wins however much it clips, a small difference in clipping does not override
 sharpness, and a blurry shot never wins on exposure over one that is not. When exposure decided, the best's reason
 ends *valotus ratkaisi* with its clipping, and a sharper shot that lost says *ryhmän parhaan valotus on parempi*
 with both shots' clipping, never that the best is sharper. These limits are fixed, not thresholds.
@@ -387,13 +434,39 @@ version changes it). Esc or × closes the panel; a change not yet applied stays 
 The server's thresholds are its own; `scan` takes the same five as flags (`--abs-blur`, `--rel-blur`, `--gap`,
 `--hamming`, `--sim-keep`), which do not apply to the server.
 
+### After upgrading to the 2048 px measure
+
+Sharpness used to be measured at 1024 px without the noise estimate. A database from before (schema 7 or older)
+keeps its old analyses until they are replaced: every shot is analysed again on its event's next **Analysoi** (or
+`scan`), which takes as long as the first analysis did. Previews are named after the same signature, so they are
+made again too; `karsija cache prune --delete` removes the old ones afterwards. Your decisions stay. The stored
+thresholds are carried over once, when the database is upgraded to schema 8:
+
+- `abs_blur` stays as it is. The new scores are scaled so that a blurry shot scores about what it did before (on the
+  synthetic test, shots that scored 10–12 before score 10–11 now, and 23–30 score 22–39), so the threshold cuts at
+  about the same blur.
+- A stored `rel_blur` or `sim_keep` becomes the share of the new measure that cuts at about the same blur: 0.25 →
+  0.053, 0.5 → 0.165, 0.9 → 0.702, 0.95 → 0.844. The conversion was measured on synthetic images; check it on an
+  event you know (see above), the same way as when calibrating for the first time.
+- `gap` and `hamming` stay: grouping is measured as before.
+
+The upgrade also marks every event as not analysed: Kirjasto shows it as **Ei analysoitu** (with the number of shots
+kept from the earlier analysis) and offers **Analysoi**. Its stored verdicts stay as they were until then, and a
+change of thresholds (**Käytä**) does not judge its old scores again.
+
+`karsija sharpness ROOT [--only TEXT]` compares the two measures on real photos: it analyses the events one shot at
+a time with both, judges each event with each measure's default thresholds (`rel_blur` 0.25 before, 0.05 now), and
+prints the shots whose blurry verdict changed and the groups whose best changed (file names and ISO, to look at in
+the loupe which measure was right), how many shots each judged blurry below and at or above ISO 1600, and the
+analysis time per shot of both. It writes nothing.
+
 ## Faces
 
 Tile sharpness alone can prefer a portrait with a sharp background and a soft face. With a face model installed,
 the analysis also looks for faces with OpenCV's YuNet detector (`cv2.FaceDetectorYN`), offline, on a copy of the
 image scaled to 960 px on its long edge. Faces under 24 px there, and faces under a quarter of the largest face's
 area (people far behind), are left out; a shot's *face sharpness* is the mean sharpness of the rest, each measured
-over its box like a tile.
+over its box like a tile (at 2048 px, noise taken off).
 
 In a group where **every** shot has a face, the best is the one with the sharpest faces, among the shots that are
 not blurry; the exposure rule above, `sim_keep` and the *% of the best* in the reasons then compare face sharpness
@@ -429,7 +502,7 @@ analysis and face detection time per shot. It writes nothing.
 
 `<hash>` is the first 16 hex digits of the SHA-256 of the resolved library root, so every library gets its own
 database. It is separate from the `scan` command's `karsija.sqlite`, so the server's first analysis repeats the work
-even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 6), after which an
+even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 8), after which an
 older karsija can no longer open it. Events analysed before schema 3 count as analysed, at the end of the last
 finished analysis job that covered them (with no time shown when there is none). Shots whose files have disappeared
 are left out of the event; if they come back, their decisions are still there.
@@ -467,7 +540,7 @@ the preview folder cannot be written, or when it is inside the library.
 
 `karsija cache prune` shows the size of the preview cache and how many previews no current shot uses: those of
 files that have changed since and of shots that are gone (including rejects moved into `_karsitut/`, which are
-made again if the apply is restored). It removes nothing unless given `--delete`. `--previews DIR` names the
+made again when Karsitut shows them or the apply is restored). It removes nothing unless given `--delete`. `--previews DIR` names the
 folder, as for `serve`.
 
 - **Libraries sharing the folder.** Every `serve` registers its library in `<preview folder>/libraries/`, and a
@@ -503,8 +576,9 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   when one of its files changes (path, size or modification time), or once a face model is installed if it was
   analysed without one (see [Faces](#faces)). It also stores the EXIF
   capture data of every shot (time, exposure, aperture, ISO, focal length, camera, lens).
-  Shots cached by an older version get their EXIF read on the next run without being analysed again.
-  The first run with this version upgrades the database (schema 6); older versions of karsija can
+  Shots analysed by a version from before the 2048 px measure are analysed again (see
+  [After upgrading](#after-upgrading-to-the-2048-px-measure)).
+  The first run with this version upgrades the database (schema 8); older versions of karsija can
   no longer open it after that.
 
 `scan` does not move photos: review them in the browser (`karsija serve`) and move the rejects with Toteuta, which
@@ -520,7 +594,7 @@ An optional action on the automatic verdicts (nothing is deleted here either):
   restored with Palauta karsitut.
 
 The first run after upgrading imports the analyses from the old script's `cache.sqlite`; after that the old file can
-be deleted.
+be deleted. Their sharpness was measured the old way, so those shots are analysed again all the same.
 
 > Before the package, the tool was a single script run as `python karsija.py ROOT`.
 > The same flags now go after `karsija scan ROOT`.
@@ -603,7 +677,8 @@ use them). Toteuta and its history; paths are relative to the library root unles
 - `GET /api/events/{id}/applies`: the event's applies, newest first: `id`, `event_id`, `status` (`running`, `done`,
   `failed`, `undone`), `error` (why it failed or why its restore stopped), `started`, `finished` and `undone_at`
   (Unix seconds), `shots_moved`, `files_moved`, `xmp_created`, `xmp_updated` (as planned), `ops` and `done`
-  (operations planned and done) and `log` (its JSON log; once restored, an absolute path in the undone folder). An
+  (operations planned and done), `shots_restored` (shots restored on their own from Karsitut) and `log` (its JSON
+  log; once restored, an absolute path in the undone folder). An
   apply still running when the server stopped is `failed` after a restart, with `error` saying so, and can be
   restored. `404` for an unknown event.
 - `POST /api/applies/{id}/restore` reverses one. `409` when it is restored already, a newer apply of the event is
@@ -611,12 +686,25 @@ use them). Toteuta and its history; paths are relative to the library root unles
   library; nothing is changed then. `404` for an unknown apply. `500` when it stops part way (the reason is in the
   apply's `error`); run it again. Returns the `apply`, `missing` (moved files found nowhere), and as absolute paths:
   `created` (the sidecars the apply created), `changed` (copies of sidecars changed since the apply), `log` (where
-  the log went; `null` if it could not be moved) and `undone_dir` (the apply's folder in the undone folder).
+  the log went; `null` if it could not be moved) and `undone_dir` (the apply's folder in the undone folder). The
+  operations of shots restored on their own are left alone.
+- `GET /api/events/{id}/moved`: Karsitut, the event's shots moved by an apply not restored, oldest first, each as in
+  `/api/events/{id}` (with its `preview` URLs, which serve the moved files) and with `apply_id`, `moved_files`
+  (`path` where each file is now and its `size` in bytes, `null` when it is found nowhere), `size` (their total) and
+  `missing`, and `size`, the total of all of them. `404` for an unknown event.
+- `POST /api/events/{id}/moved/restore` with `{"shot_ids": [12, 15]}` restores those shots on their own (see
+  [Karsitut](#karsitut)) and returns `restored` (their ids) and, as absolute paths, `created` and `changed` as for a
+  restore. `409` when a shot is not a moved shot of the event, a file of it is back in its place under the same name,
+  a moved file is found nowhere or a path now leads out of the library; nothing is changed then. `404` for an unknown
+  shot, `422` for an empty list. `500` when it stops part way (with the reason); the shots restored until then
+  stay restored, so run it again for the rest.
 
 ```sh
 TOKEN=$(curl -s localhost:8765/api/events/1/apply-plan | python3 -c 'import json,sys; print(json.load(sys.stdin)["confirm_token"])')
 curl -X POST localhost:8765/api/events/1/apply -H 'Content-Type: application/json' -d "{\"confirm_token\": \"$TOKEN\"}"
 curl -X POST localhost:8765/api/applies/1/restore -H 'Content-Type: application/json'
+curl localhost:8765/api/events/1/moved
+curl -X POST localhost:8765/api/events/1/moved/restore -H 'Content-Type: application/json' -d '{"shot_ids": [12]}'
 ```
 
 ### Previews

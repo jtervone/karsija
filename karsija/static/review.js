@@ -30,17 +30,49 @@ export function eventGroups(data) {
 }
 
 /**
- * The groups as shown: `ids` only the shots that pass the filters, `members` every shot of the group. A group
- * with no shot left is dropped. Filters: `candidates` (judged similar or blurry), `groups` (groups of more than
- * one shot), `unreviewed` (no decision yet).
+ * The filters by key: `label` as shown, `title` the tooltip, `test(shot)` whether a shot passes (`groups` filters
+ * whole groups instead), `excludes` the filters it cannot be combined with: a shot is rejected, kept or not reviewed,
+ * never two of these, so those filters together would show nothing.
+ */
+export const FILTERS = {
+  candidates: { label: 'Vain ehdokkaat', title: 'automaattisesti samankaltaisiksi tai epäteräviksi arvioidut',
+                test: (s) => CANDIDATE.has(s.auto_verdict) },
+  groups: { label: 'Vain ryhmät', title: 'ryhmät, joissa on useampi kuva' },
+  unreviewed: { label: 'Vain tarkastamattomat', title: 'kuvat ilman omaa päätöstä',
+                test: (s) => s.user_verdict == null, excludes: ['rejected', 'kept'] },
+  rejected: { label: 'Vain hylätyt', title: 'kuvat, jotka olet hylännyt', test: (s) => s.user_verdict === 'reject',
+              excludes: ['unreviewed', 'kept'] },
+  kept: { label: 'Vain pidetyt', title: 'kuvat, jotka olet päättänyt pitää (myös tähdillä)',
+          test: (s) => s.user_verdict === 'keep', excludes: ['unreviewed', 'rejected'] },
+};
+
+/** No filter on. */
+export const NO_FILTERS = Object.fromEntries(Object.keys(FILTERS).map((key) => [key, false]));
+
+/**
+ * Filter `key` switched: `{ filters, cleared }`. Switching one on switches off those it excludes (see `FILTERS`);
+ * `cleared` lists the keys it switched off, so the view can say so.
+ */
+export function toggleFilter(filters, key) {
+  const on = !filters[key];
+  const cleared = on ? (FILTERS[key].excludes ?? []).filter((other) => filters[other]) : [];
+  const next = { ...filters, [key]: on };
+  for (const other of cleared) next[other] = false;
+  return { filters: next, cleared };
+}
+
+/**
+ * The groups as shown: `ids` only the shots that pass the filters (`{ key: on }`, see `FILTERS`), `members` every
+ * shot of the group. A group with no shot left is dropped. `groups` keeps only groups of more than one shot.
  */
 export function filterGroups(groups, shots, filters) {
+  const tests = Object.entries(FILTERS).filter(([key, f]) => filters[key] && f.test).map(([, f]) => f.test);
   const out = [];
   for (const g of groups) {
     if (filters.groups && g.ids.length < 2) continue;
     const ids = g.ids.filter((id) => {
       const s = shots.get(id);
-      return (!filters.candidates || CANDIDATE.has(s.auto_verdict)) && (!filters.unreviewed || s.user_verdict == null);
+      return tests.every((t) => t(s));
     });
     if (ids.length > 0) out.push({ ...g, members: g.ids, ids });
   }

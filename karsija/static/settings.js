@@ -5,10 +5,10 @@ import { fmt, html, useEffect, useLayoutEffect, useRef, useState } from './ui.js
 /** The sliders: `[key, label, min, max, step, title]`; `max` grows to fit a stored value or the event's sharpness. */
 export const SLIDERS = [
   ['abs_blur', 'Terävyysraja', 0, 100, 0.5, 'tätä pienempi terävyys = epäterävä'],
-  ['rel_blur', 'Osuus mediaanista', 0, 1, 0.01, 'alle tämä osuus tapahtuman mediaanista = epäterävä'],
+  ['rel_blur', 'Osuus mediaanista', 0, 1, 0.005, 'alle tämä osuus tapahtuman mediaanista = epäterävä'],
   ['gap', 'Ryhmän aikaväli (s)', 0, 30, 0.5, 'enintään näin monta sekuntia peräkkäisten kuvien välillä samassa ryhmässä'],
   ['hamming', 'Samankaltaisuus (dHash-ero)', 0, 128, 1, 'suurin dHash-ero (0–256) samankaltaisille kuville'],
-  ['sim_keep', 'Pidä lähes yhtä terävät', 0, 1, 0.05,
+  ['sim_keep', 'Pidä lähes yhtä terävät', 0, 1, 0.01,
     'pidä ryhmän kuva, jonka terävyys on vähintään tämä osuus parhaasta (0 = vain paras)'],
 ];
 const BINS = 24;

@@ -19,7 +19,7 @@ from the folder when the server last analysed the event; it keeps its decisions 
 case it comes back).
 
 ``applies`` and ``apply_ops`` log what the server's Toteuta did in the library, so
-Palauta karsitut can reverse it (see ``apply.py``).
+Palauta karsitut can reverse it, or one moved shot be restored on its own (see ``apply.py``).
 
 Paths are stored relative to the library root (``shots.key``, ``shots.files``, the paths in ``shots.sig``,
 ``apply_ops.src``/``dst`` and ``applies.log``), so a moved library keeps its decisions, thresholds and apply history.
@@ -44,12 +44,13 @@ from typing import Any
 
 from karsija import faces
 from karsija.actions import REJECT_DIR
-from karsija.analysis import DEFAULT_SETTINGS, Shot
-from karsija.library import EVENT_DIR_RE, JPEG_EXT, group_shots, inside_root, read_exif
+from karsija.analysis import DEFAULT_SETTINGS, Shot, convert_share
+from karsija.library import EVENT_DIR_RE, group_shots, inside_root, read_exif
 
-CACHE_VERSION = 4
-RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 6
+# 4 = the old script's cache; 5 = shots without a JPEG analysed upright (turned by the RAW's own orientation);
+# 6 = sharpness measured at SHARP_EDGE with noise taken off
+CACHE_VERSION = 6
+SCHEMA_VERSION = 8
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -135,6 +136,7 @@ CREATE TABLE IF NOT EXISTS apply_ops (         -- logged before they are carried
     backup       TEXT,                          -- xmp_update: the sidecar's content before
     new_sha256   TEXT,                          -- xmp ops: SHA-256 of the content written
     done         INTEGER NOT NULL DEFAULT 0,
+    restored     REAL,                          -- when its shot was restored on its own (Karsitut)
     UNIQUE (apply_id, seq)
 );
 CREATE TABLE IF NOT EXISTS meta (
@@ -227,8 +229,7 @@ def _sig_files(sig: str) -> set[tuple[str, int, int]]:
 def _signature(files: list[tuple[str, os.stat_result]]) -> str:
     """``Store.signature`` of a shot's files, given as ``(path as stored, stat)``."""
     parts = sorted(f"{path}:{st.st_size}:{int(st.st_mtime)}" for path, st in files)
-    jpeg = any(os.path.splitext(path)[1].lower() in JPEG_EXT for path, _st in files)
-    return f"v{CACHE_VERSION if jpeg else RAW_CACHE_VERSION}|" + "|".join(parts)
+    return f"v{CACHE_VERSION}|" + "|".join(parts)
 
 
 def folder_changes(root: Path, folder: Path, stored: dict[str, tuple[str, str]]) -> dict[str, int]:
@@ -298,6 +299,10 @@ class Store:
             self._upgrade_to_5()
         if version in (1, 2, 3, 4, 5):
             self._upgrade_to_6()
+        if version in (1, 2, 3, 4, 5, 6):
+            self._upgrade_to_7()
+        if version in (1, 2, 3, 4, 5, 6, 7):
+            self._upgrade_to_8()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -407,6 +412,35 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?)", (old or "/",))
         self.db.commit()
 
+    def _upgrade_to_7(self) -> None:
+        """Schema 7 records the operations of an apply whose shot was restored on its own (``apply_ops.restored``)."""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(apply_ops)")}
+        if cols and "restored" not in cols:  # no table yet: SCHEMA makes it with the column
+            self.db.execute("ALTER TABLE apply_ops ADD COLUMN restored REAL")
+        self.db.commit()
+
+    def _upgrade_to_8(self) -> None:
+        """Schema 8 comes with sharpness measured at a higher resolution (cache version 6), which tells slight blur
+        apart better, so the scores of a group or event spread further. A stored ``rel_blur`` or ``sim_keep`` is
+        carried over to the share of the new measure that cuts at about the same blur (``convert_share``);
+        ``abs_blur`` means about the same as before and stays.
+
+        Every event becomes not analysed (``analysed_at`` NULL): its stored scores are of the old measure, so
+        Kirjasto offers **Analysoi** and a change of thresholds does not judge them again (``analysed_events``)
+        until they are analysed again. Shots, decisions and stored verdicts stay."""
+        has = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "events" in has:
+            self.db.execute("UPDATE events SET analysed_at = NULL")
+        if "settings" not in has:
+            self.db.commit()
+            return
+        rows = self.db.execute("SELECT key, value FROM settings WHERE key IN ('rel_blur', 'sim_keep')").fetchall()
+        self.db.executemany(
+            "UPDATE settings SET value = ? WHERE key = ?",
+            [(json.dumps(convert_share(float(json.loads(v)))), k) for k, v in rows],
+        )
+        self.db.commit()
+
     def to_rel(self, path: str | Path) -> str:
         """A path as stored: relative to the root when it is under it."""
         return rel_path(self.root, path)
@@ -416,14 +450,15 @@ class Store:
         return path if self.root is None or not path else str(self.root / path)
 
     @staticmethod
-    def signature(files: list[str], root: Path | None = None) -> str:
+    def signature(files: list[str], root: Path | None = None, at: list[str] | None = None) -> str:
         """Cache key: path + size + mtime of every file of the shot, the path relative to ``root`` if given (as the
-        store keeps it: a moved library is not analysed again).
+        store keeps it: a moved library is not analysed again). ``CACHE_VERSION`` leads it, so a shot analysed by
+        an older measure is analysed again.
 
-        A shot without a JPEG has its own version: its analyses (and previews) changed when RAW orientation was
-        applied, while JPEG and RAW+JPEG shots, including those imported from the old cache, stay valid.
+        ``at``: where each file is now, when that is not its path (a rejected shot in the reject folder): its size and
+        mtime are read there, so a moved shot keeps the signature, and the previews, it had before the move.
         """
-        return _signature([(rel_path(root, f), os.stat(f)) for f in files])
+        return _signature([(rel_path(root, f), os.stat(now)) for f, now in zip(files, at or files, strict=True)])
 
     def event_id(self, rel_path: str) -> int:
         """Return the id of an event folder (``YYYY/YYYY-MM-DD...`` relative to the root), creating it if needed."""
@@ -616,7 +651,8 @@ class Store:
     def import_legacy_cache(self, path: Path, root: Path) -> int:
         """Copy analyses from the old ``cache.sqlite`` of karsija.py. Returns the number of shots imported.
 
-        Its signatures use the same format, so the imported rows are cache hits as long as the files are unchanged.
+        Its signatures carry an older cache version (``v4``), so the imported shots are analysed again on the next
+        run all the same.
         Rows outside ``root`` or outside a ``YYYY/YYYY-MM-DD...`` event folder are skipped.
         """
         names = {f.name for f in fields(Shot)}
