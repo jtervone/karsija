@@ -362,6 +362,13 @@ def test_an_apply_cut_short_by_a_crash_can_be_restored(lib: Lib, monkeypatch: py
     applies.fail_interrupted(lib.store)
     # DSC_1 comes first: its 3 sidecars, then 3 of its moves were done
     assert lib.store.db.execute("SELECT SUM(done), COUNT(*) FROM apply_ops").fetchone() == (3 + 3, 18)
+    # the operations of each shot together are those of the whole apply, the one under way (DSC_1's 4th move) too
+    status, error = lib.store.db.execute("SELECT status, error FROM applies WHERE id = ?", (apply_id,)).fetchone()
+    every = applies._live_ops(lib.store, apply_id, status, error)
+    assert [op.seq for op in every] == [6, 5, 4, 3, 2, 1, 0]
+    shots = {op.shot_id for op in every} | {lib.shot_id("a.jpg")}
+    per_shot = [op for s in shots for op in applies._live_ops(lib.store, apply_id, status, error, s)]
+    assert sorted(per_shot, key=lambda op: -op.seq) == every
     applies.restore(lib.store, lib.root, apply_id, lib.undone)
     assert tree(lib.root) == before
 
