@@ -109,6 +109,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 /* Toteuta and ? at the right end, one group of equally tall buttons that wraps as one */
 .toolbar-actions { margin-left: auto; display: flex; gap: .4rem; }
 .toolbar-actions button { padding: .1rem .7rem; }
+.toolbar-actions .auto-advance { align-self: center; margin-right: .3rem; }
 .help-button { padding: .1rem .6rem; font-weight: 600; }
 /* under the toolbar, out of the flow, so a message does not move the grid */
 .notices {

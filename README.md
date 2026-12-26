@@ -110,6 +110,12 @@ counted there.
 Ctrl+Z undoes the last decision stored on the server, even one made before the page was opened or in another event
 (the page then says so).
 
+**P/X: seuraavaan** in the toolbar (in Tapahtuma, the loupe and Vertailu) makes P and X also move on to the next
+shown shot, so each decision takes one key press; in Vertailu it moves to the group's next shot and stops at the
+last one. Stars, 0 and U do not move: stars are often changed again right away. Ctrl+Z still goes back to the shot
+it undoes. The setting is off at first and is remembered by the browser (its `localStorage`, per address, so the
+same `--port` keeps it).
+
 The toolbar also has **Asetukset** (see [Calibrating thresholds](#calibrating-thresholds)) and **Toteuta**, and
 under the grid **Toteutukset** lists the event's applies (see [Safety model](#safety-model)).
 
@@ -184,7 +190,7 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 |---|---|
 | ← → | previous / next shot (hold to run through them); in compare, within the group |
 | ↑ ↓ | previous / next group; in compare, the previous / next group with two or more shots shown |
-| P, X | keep, reject |
+| P, X | keep, reject; with **P/X: seuraavaan** on, then the next shot (in compare, the group's next one) |
 | 1–5, 0 | stars; 1–5 also keep the shot (a rejected one too), in the same step, so Ctrl+Z takes back both; 0 takes the stars off and leaves the decision |
 | U | back to the suggestion: clears the decision and the stars |
 | Space | accept the suggestion for the group's shots that have no decision yet (also those a filter hides) and go to the next group (in compare, the next group with two or more shots shown) |
@@ -194,7 +200,8 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 | Esc | back to the grid; in the grid, closes the message under the toolbar, then Asetukset |
 | ? | all of these on the page |
 
-Only ← → and ↑ ↓ repeat while held, so holding P or Space does not decide shot after shot. While the Toteuta
+Only ← → and ↑ ↓ repeat while held, so holding P or Space does not decide shot after shot (with **P/X: seuraavaan**
+on, holding P decides one shot and moves on once). While the Toteuta
 dialog is open, the review keys do nothing.
 
 ## Safety model
