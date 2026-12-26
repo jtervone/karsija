@@ -137,6 +137,8 @@ def test_event_groups_and_verdicts(server: Server) -> None:
     assert len(data["sharpness"]) == 10 and data["sharpness"] == sorted(data["sharpness"])
     assert data["median_sharp"] == (data["sharpness"][4] + data["sharpness"][5]) / 2  # as judge() takes it
     assert data["settings"]["hamming"] == 40
+    # no face model in the tests: no faces looked for, no group ranked by them
+    assert {(s["faces"], s["face_sharp"], s["face_rank"]) for s in shots.values()} == {(-1, 0, "")}
 
 
 def test_shot_detail_has_exif(server: Server) -> None:

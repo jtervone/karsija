@@ -35,12 +35,13 @@ from dataclasses import fields
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from karsija import faces
 from karsija.analysis import DEFAULT_SETTINGS, Shot
 from karsija.library import EVENT_DIR_RE, JPEG_EXT, read_exif
 
 CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -68,6 +69,9 @@ CREATE TABLE IF NOT EXISTS shots (
     group_id     INTEGER,
     auto_verdict TEXT,
     reason       TEXT,
+    faces        INTEGER NOT NULL DEFAULT -1,   -- main faces found, -1 = not looked for (no face model)
+    face_sharp   REAL NOT NULL DEFAULT 0,       -- their mean sharpness
+    face_rank    TEXT NOT NULL DEFAULT '',      -- group ranked by faces: 'agreed' or 'decided' (see analysis.judge)
     user_verdict TEXT CHECK (user_verdict IN ('keep', 'reject')),
     rating       INTEGER CHECK (rating BETWEEN 0 AND 5),
     decided_at   REAL,
@@ -127,7 +131,7 @@ CREATE TABLE IF NOT EXISTS apply_ops (         -- logged before they are carried
 );
 """
 
-_METRICS = ("taken", "sharp", "sharp_global", "clip_hi", "clip_lo", "dhash", "hist", "error")
+_METRICS = ("taken", "sharp", "sharp_global", "clip_hi", "clip_lo", "dhash", "hist", "error", "faces", "face_sharp")
 _JSON = {"hist", "exif"}
 UNSET: Any = object()  # decide(): leave the field as it is
 
@@ -158,6 +162,8 @@ class Store:
             self._upgrade_to_3()
         if version in (1, 2, 3):
             self._upgrade_to_4()
+        if version in (1, 2, 3, 4):
+            self._upgrade_to_5()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -166,13 +172,14 @@ class Store:
         """Schema 2 allows ``state = 'missing'``. SQLite cannot change a CHECK constraint, so the table is rebuilt."""
         start = SCHEMA.index("CREATE TABLE IF NOT EXISTS shots")
         create = SCHEMA[start : SCHEMA.index("CREATE INDEX IF NOT EXISTS shots_event")]
+        cols = ", ".join(r[1] for r in self.db.execute("PRAGMA table_info(shots)"))  # later schemas add columns
         self.db.commit()
         self.db.execute("PRAGMA foreign_keys = OFF")
         self.db.executescript(f"""
             BEGIN;
             ALTER TABLE shots RENAME TO shots_v1;
             {create}
-            INSERT INTO shots SELECT * FROM shots_v1;
+            INSERT INTO shots ({cols}) SELECT {cols} FROM shots_v1;
             DROP TABLE shots_v1;
             COMMIT;""")
         self.db.execute("PRAGMA foreign_keys = ON")
@@ -209,6 +216,19 @@ class Store:
                 )
         self.db.commit()
 
+    def _upgrade_to_5(self) -> None:
+        """Schema 5 keeps the faces found in a shot and whether they ranked its group. Shots analysed before have
+        ``faces`` -1 (not looked for); with a face model they are analysed again (see ``get``)."""
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(shots)")}
+        for col, decl in (
+            ("faces", "INTEGER NOT NULL DEFAULT -1"),
+            ("face_sharp", "REAL NOT NULL DEFAULT 0"),
+            ("face_rank", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE shots ADD COLUMN {col} {decl}")
+        self.db.commit()
+
     @staticmethod
     def signature(files: list[str]) -> str:
         """Cache key: path + size + mtime of every file of the shot.
@@ -236,7 +256,8 @@ class Store:
     def get(self, key: str, sig: str) -> Shot | None:
         """Return the cached analysis of a shot if its files have not changed.
 
-        Rows stored before EXIF metadata was kept get it read from the file here (header only, no analysis).
+        Rows stored before EXIF metadata was kept get it read from the file here (header only, no analysis). A row
+        analysed without a face model is a miss while there is one, so its faces get looked for.
         """
         row = self.db.execute(
             f"SELECT {', '.join(_METRICS)}, exif, files FROM shots WHERE key = ? AND sig = ? AND error = ''",
@@ -245,6 +266,8 @@ class Store:
         if row is None:
             return None
         shot = self._shot(key, row)
+        if shot.faces < 0 and faces.available():
+            return None
         if row[-2] is None:
             shot.exif = read_exif(key, shot.files)
             self.db.execute("UPDATE shots SET exif = ? WHERE key = ?", (json.dumps(shot.exif), key))
@@ -291,7 +314,8 @@ class Store:
             "SELECT key, state FROM shots WHERE event_id = ? AND state IN ('present', 'missing')", (event_id,)
         ).fetchall()
         self.db.executemany(
-            "UPDATE shots SET state = 'missing', group_id = NULL, auto_verdict = NULL, reason = NULL WHERE key = ?",
+            "UPDATE shots SET state = 'missing', group_id = NULL, auto_verdict = NULL, reason = NULL, face_rank = '' "
+            "WHERE key = ?",
             [(k,) for k, st in rows if st == "present" and k not in on_disk],
         )
         self.db.executemany(
@@ -302,8 +326,8 @@ class Store:
     def save_verdicts(self, shots: list[Shot]) -> None:
         """Store group and automatic verdict of judged shots. Shots in no group (errors) get ``group_id`` NULL."""
         self.db.executemany(
-            "UPDATE shots SET group_id = ?, auto_verdict = ?, reason = ? WHERE key = ?",
-            [(s.group if s.group >= 0 else None, s.verdict, s.reason, s.key) for s in shots],
+            "UPDATE shots SET group_id = ?, auto_verdict = ?, reason = ?, face_rank = ? WHERE key = ?",
+            [(s.group if s.group >= 0 else None, s.verdict, s.reason, s.face_rank, s.key) for s in shots],
         )
 
     def analysed_events(self) -> list[int]:
