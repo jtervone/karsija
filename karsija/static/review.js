@@ -116,6 +116,47 @@ export class Order {
   }
 }
 
+/** Key of the auto-advance setting in the browser's `localStorage`: "1" when P and X move on to the next shot. */
+export const AUTO_ADVANCE_KEY = 'karsija.autoAdvance';
+
+/** The browser's `localStorage`, or null where there is none or it may not be used (a privacy setting). */
+export function browserStorage() {
+  try {
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the setting `key` is on in `storage`; off when it was never set or cannot be read. */
+export function readFlag(storage, key) {
+  try {
+    return storage?.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Store the setting `key`; a storage that refuses (full, private mode) only forgets it after this page. */
+export function writeFlag(storage, key, on) {
+  try {
+    if (on) storage?.setItem(key, '1');
+    else storage?.removeItem(key);
+  } catch {
+    // the setting still holds until the page is left
+  }
+}
+
+/**
+ * The shot to go to after P or X with auto-advance on: the next shown shot, or with `within` (the compare view's
+ * shots) the next one of them, so the compare view stays in its group. At the last shot the cursor stays.
+ */
+export function advance(order, current, within = null) {
+  if (!within) return order.step(current, 1) ?? current;
+  const i = within.indexOf(current);
+  return i < 0 ? current : within[Math.min(i + 1, within.length - 1)];
+}
+
 /** The shots with the decisions not yet stored laid over them. Shots no pending write touches keep their object. */
 function overlay(shots, pending) {
   if (pending.length === 0) return shots;

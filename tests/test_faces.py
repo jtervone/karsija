@@ -333,3 +333,12 @@ def test_trial_counts_a_changed_best() -> None:
     assert "Kasvot vaihtoivat ryhmän parhaan 1 ryhmässä (100% ryhmistä)" in text
     assert "2025/2025-06-01-test ryhmä 1: bg.jpg → face.jpg" in text
     assert "Analyysiaika kuvaa kohden: –" in text
+
+
+def test_faces_rank_with_the_exposure_rule() -> None:
+    shots = [shot("blown", 150, 60), shot("good", 150, 58)]
+    shots[0].clip_hi = 0.5
+    judge(shots, **DEFAULTS)
+    assert by_key(shots, "verdict") == {"blown": "similar", "good": "best"}
+    assert shots[1].reason == "2 samankaltaista, valotus ratkaisi (leikkautunut 0%)"
+    assert shots[0].reason.startswith("ryhmän parhaan valotus on parempi")
