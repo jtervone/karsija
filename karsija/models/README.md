@@ -2,7 +2,9 @@
 
 karsija looks for faces with OpenCV's YuNet detector (`cv2.FaceDetectorYN`) when this folder holds
 `face_detection_yunet_2023mar.onnx` (or `$KARSIJA_FACE_MODEL` names another path). Without it no faces are looked
-for and shots are judged by the sharpness of the whole frame.
+for and shots are judged by the sharpness of the whole frame. A file here that cannot be read (such as the LFS
+pointer below) counts as none: karsija says so once on stderr (*Kasvomallia … ei voi lukea*) and `karsija faces`
+exits 1 with that message.
 
 | | |
 |---|---|

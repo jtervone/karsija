@@ -374,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def faces_trial(args: argparse.Namespace) -> int:
-    problem = faces.problem()
+    problem = faces.problem(warn=False)  # printed here, not twice
     if problem:
         print(
             problem if os.environ.get(faces.MODEL_ENV) else f"{problem} (tai aseta {faces.MODEL_ENV})", file=sys.stderr

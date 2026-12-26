@@ -359,7 +359,9 @@ terävämmät*; the loupe's **Kasvot** row shows the number of faces, their shar
 The model is not bundled yet: put `face_detection_yunet_2023mar.onnx` in `karsija/models/` (see its
 [README](karsija/models/README.md); MIT licence, about 230 kB) or point `$KARSIJA_FACE_MODEL` at it. Without it no
 faces are looked for. Once it is there, shots analysed without it are analysed again on the next **Analysoi** (or
-`scan`), so their faces get looked for.
+`scan`), so their faces get looked for. A model file that cannot be read (such as an LFS pointer) counts as none:
+karsija says so once on stderr (*Kasvomallia … ei voi lukea*, in the server log or the terminal), `karsija faces`
+exits 1 with that message, and shots are judged by the frame.
 
 `karsija faces ROOT [--only TEXT]` is the prototype check for real photos: it analyses the events one shot at a
 time, judges them with the default thresholds by the faces and as without them, and prints how many groups the
