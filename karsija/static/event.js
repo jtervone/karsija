@@ -350,7 +350,11 @@ export function EventView({ route, version: jobsVersion }) {
   const filtered = Object.keys(FILTERS).some((key) => filters[key]);
   const acceptRest = (summary) => {
     setAccepting(false);
-    if (!review.acceptAll([...summary.keep, ...summary.reject])) return;
+    if (!review.acceptAll([...summary.keep, ...summary.reject])) {
+      // the shots the summary counted got a decision meanwhile (e.g. in another tab): say so instead of nothing
+      review.notify('Ei hyväksyttävää: kuvilla on jo päätös.');
+      return;
+    }
     undoHint.current = false;            // the next Ctrl+Z undoes this, as the dialog said
     review.notify(`Hyväksytty: pidetään ${fmt(summary.keep.length)}, hylätään ${fmt(summary.reject.length)}. `
       + 'Ctrl+Z kumoaa koko hyväksynnän; Toteuta vie päätökset kirjastoon.');

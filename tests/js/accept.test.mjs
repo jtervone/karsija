@@ -21,7 +21,7 @@ test('acceptText: keeps and rejects, what stays, and whether hidden shots are in
   const all = acceptText(acceptSummary(SHOTS), false);
   assert.equal(all.text, 'Pidetään 2 kuvaa, hylätään 2 kuvaa.');
   assert.deepEqual(all.notes, ['2 kuvalla on jo päätös; ne pysyvät ennallaan.',
-    '1 kuva, jota ei voitu analysoida, jää ilman päätöstä.']);
+    '1 kuva, jolla ei ole arviota, jää ilman päätöstä.']);
   assert.equal(all.empty, false);
 
   const hidden = acceptText(acceptSummary(SHOTS, new Set([3])), true);
@@ -32,7 +32,7 @@ test('acceptText: keeps and rejects, what stays, and whether hidden shots are in
   const one = new Map([[1, shot(1, 'keep')], [2, shot(2, 'error')], [3, shot(3, 'keep', 'keep')]]);
   assert.deepEqual(acceptText(acceptSummary(one, new Set()), true), {
     text: 'Pidetään 1 kuva, hylätään 0 kuvaa.',
-    notes: ['1 kuvalla on jo päätös; se pysyy ennallaan.', '1 kuva, jota ei voitu analysoida, jää ilman päätöstä.',
+    notes: ['1 kuvalla on jo päätös; se pysyy ennallaan.', '1 kuva, jolla ei ole arviota, jää ilman päätöstä.',
       'Mukana on myös 1 kuva, jonka suodattimet piilottavat.'],
     empty: false,
   });
@@ -41,4 +41,10 @@ test('acceptText: keeps and rejects, what stays, and whether hidden shots are in
   assert.equal(none.empty, true);
   assert.equal(none.text, 'Ei hyväksyttävää: jokaisella kuvalla on jo päätös tai ei ehdotusta.');
   assert.deepEqual(none.notes, ['1 kuvalla on jo päätös; se pysyy ennallaan.']);
+});
+
+test('acceptText: a shot never analysed (no automatic verdict) is told apart from none, not called failed', () => {
+  const shots = new Map([[1, shot(1, 'keep')], [2, shot(2, null)], [3, shot(3, 'error')]]);
+  assert.deepEqual(acceptText(acceptSummary(shots), false).notes,
+    ['2 kuvaa, joilla ei ole arviota, jäävät ilman päätöstä.']);
 });
