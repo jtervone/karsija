@@ -50,27 +50,26 @@ def test_scan_only_filter(library: Library, tmp_path: Path, capsys: pytest.Captu
     assert "Ei YYYY/YYYY-MM-DD" in capsys.readouterr().err
 
 
-def test_scan_rejects_bad_move_before_analysis(
-    library: Library, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("move", [["--move", "blurry,similar"], ["--move"]])
+def test_scan_move_is_retired(
+    move: list[str], library: Library, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    report = tmp_path / "report"
-    assert main(["scan", str(library.root), "--report", str(report), "--move", "blury"]) == 1
-    assert "--move hyväksyy vain arvot blurry,similar" in capsys.readouterr().err
-    assert not report.exists()
-
-
-def test_scan_move_marks_shots_moved(library: Library, tmp_path: Path) -> None:
     root = tmp_path / "lib"
     shutil.copytree(library.root, root)
+    before = sorted(p.relative_to(root) for p in root.rglob("*"))
     report = tmp_path / "report"
-    assert main(["scan", str(root), "--report", str(report), "--workers", "2", "--move", "blurry"]) == 0
+    assert main(["scan", str(root), "--report", str(report), *move]) == 1
+    err = capsys.readouterr().err
+    assert "--move on poistettu" in err and "karsija serve" in err
+    assert not report.exists()  # refused before analysis
+    assert sorted(p.relative_to(root) for p in root.rglob("*")) == before
 
-    event = root / library.event.relative_to(library.root)
-    assert sorted(p.name for p in (event / "_karsitut").iterdir()) == ["defocus.jpg", "motion.jpg"]
-    db = sqlite3.connect(report / "karsija.sqlite")
-    states = {Path(k).name: s for k, s in db.execute("SELECT key, state FROM shots")}
-    assert states["motion.jpg"] == states["defocus.jpg"] == "moved"
-    assert {n for n, s in states.items() if s == "moved"} == {"motion.jpg", "defocus.jpg"}
+
+def test_scan_help_has_no_move(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        main(["scan", "--help"])
+    out = capsys.readouterr().out
+    assert "--move" not in out and "karsija serve" in out
 
 
 def test_scan_write_xmp_merges(library: Library, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

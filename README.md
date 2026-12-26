@@ -37,7 +37,7 @@ and its preview fails with `RAW-kuvan esikatselu vaatii rawpy-paketin`.
       DSC_0001.NEF                a shot: files with the same stem (RAW + JPEG)
       DSC_0001.JPG
       DSC_0001.NEF.xmp            sidecars (darktable style name.ext.xmp, or name.xmp)
-      _karsitut/                  rejects moved here by Toteuta (or scan --move)
+      _karsitut/                  rejects moved here by Toteuta
     2025-06-20/
 ```
 
@@ -213,9 +213,10 @@ In `karsija serve`:
 - **Every apply is logged and can be reversed** with Palauta karsitut.
 - **The server listens on loopback only** by default.
 
-`karsija scan` is different: `--move` and `--write-xmp` act on the automatic verdicts directly, without review. They
-are not logged and cannot be restored with Palauta karsitut (`--move` can only be undone by moving the files back by
-hand), and `--xmp-overwrite` replaces your own ratings and labels without keeping a copy.
+`karsija scan` never moves photos. Its `--write-xmp` is the one exception to the rules above: it writes the automatic
+verdicts to the sidecars directly, without review. It is not logged and cannot be restored with Palauta karsitut, and
+`--xmp-overwrite` replaces your own ratings and labels without keeping a copy. (`scan --move`, which moved rejects
+without review or a log, has been removed; use Toteuta.)
 
 ### Toteuta
 
@@ -459,15 +460,17 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   The first run with this version upgrades the database (schema 6); older versions of karsija can
   no longer open it after that.
 
-Optional actions, both on the automatic verdicts (nothing is deleted here either):
+`scan` does not move photos: review them in the browser (`karsija serve`) and move the rejects with Toteuta, which
+logs the moves so that Palauta karsitut can put them back. (`--move` has been removed; giving it stops `scan` with a
+message pointing here.)
+
+An optional action on the automatic verdicts (nothing is deleted here either):
 
 - `--write-xmp` writes the verdict to the XMP sidecars as described in [XMP sidecars](#xmp-sidecars): best = 5 /
   Green, keep = 3, similar = 1 / Yellow, blurry = -1 / Red. Shots that could not be analysed are left alone. If a
   write fails, the photo's sidecars already written are put back where possible; the error names any that could not
-  be. Either way the photo is reported and `scan` exits with status 1.
-- `--move blurry,similar` moves rejects into the event folder's `_karsitut/` subfolder, together with their RAW/JPEG
-  pair and XMP sidecars. This is not logged and cannot be restored with Palauta karsitut: move them back by hand to
-  undo.
+  be. Either way the photo is reported and `scan` exits with status 1. The writes are not logged and cannot be
+  restored with Palauta karsitut.
 
 The first run after upgrading imports the analyses from the old script's `cache.sqlite`; after that the old file can
 be deleted.
@@ -528,7 +531,7 @@ count, the mean of the middle two): `rel_blur` × `median_sharp` is the relative
 
 ### Apply and restore
 
-Decisions are stored in the server's database until the event is applied (`scan --move` and `--write-xmp` do not
+Decisions are stored in the server's database until the event is applied (`scan --write-xmp` does not
 use them). Toteuta and its history; paths are relative to the library root unless said otherwise:
 
 - `GET /api/events/{id}/apply-plan`: a dry run. `event_id`, `reject_dir` (the event's `_karsitut`), `move` (the
