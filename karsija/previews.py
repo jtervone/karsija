@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from karsija.library import RawpyMissing, image_size, open_image, source_file
+from karsija.library import RawpyMissing, image_size, open_image, orientation, source_file
 
 SIZES = {"grid": 400, "full": 2560}  # long edge in pixels
 ORIGINAL = "original"  # the full-resolution image: never scaled down, made only on request
@@ -63,13 +63,6 @@ def preview_path(cache_dir: Path, sig: str, size: str) -> Path:
 
 def etag(sig: str) -> str:
     return hashlib.sha256(sig.encode()).hexdigest()[:32]
-
-
-def orientation(pil: Image.Image) -> int:
-    try:
-        return int(pil.getexif().get(0x0112, 1))
-    except Exception:
-        return 1
 
 
 def render(pil: Image.Image, size: str, turn: int | None = None) -> Image.Image:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import struct
 import threading
 import time
 from pathlib import Path
@@ -326,3 +327,16 @@ def test_original_decodes_are_limited(tmp_path: Path, monkeypatch: pytest.Monkey
     for t in threads:
         t.join()
     assert peak == previews.BIG_DECODES
+
+
+def test_original_size_with_a_broken_orientation_agrees_with_the_image(tmp_path: Path) -> None:
+    src = tmp_path / "odd.jpg"
+    # EXIF by hand: one IFD entry, the Orientation tag as ASCII "abc" (Pillow would not write it). Not a number: read
+    # as upright, as the image is served.
+    entry = struct.pack(">HHI", 0x0112, 2, 4) + b"abc\x00"
+    ifd = b"MM\x00\x2a" + struct.pack(">IH", 8, 1) + entry + struct.pack(">I", 0)
+    Image.fromarray(np.stack([texture(3, 300, 200)] * 3, axis=-1)).save(src, "JPEG", exif=b"Exif\x00\x00" + ifd)
+    with Image.open(src) as img:
+        assert img.getexif().get(0x0112) == "abc"
+    assert PreviewCache(tmp_path / "cache").get(str(src), [str(src)], "sig", previews.ORIGINAL) == src
+    assert previews.original_size(str(src), [str(src)]) == (300, 200)
