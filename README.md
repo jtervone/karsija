@@ -130,8 +130,9 @@ last one. Stars, 0 and U do not move: stars are often changed again right away. 
 it undoes. The setting is off at first and is remembered by the browser (its `localStorage`, per address, so the
 same `--port` keeps it).
 
-The toolbar also has **Asetukset** (see [Calibrating thresholds](#calibrating-thresholds)) and **Toteuta**, and
-under the grid **Toteutukset** lists the event's applies (see [Safety model](#safety-model)).
+The toolbar also has **Asetukset** (see [Calibrating thresholds](#calibrating-thresholds)) and **Toteuta**. Under
+the grid, **Karsitut** shows the shots an apply moved out of the event, from where single ones can be restored (see
+[Karsitut](#karsitut)), and **Toteutukset** lists the event's applies (see [Safety model](#safety-model)).
 
 ### Loupe
 
@@ -226,12 +227,12 @@ In `karsija serve`:
   restoring moves the files back and sets the sidecars the apply created aside in `~/.cache/karsija/undone/`.
 - **Decisions live only in the server's database** until you apply them. Reviewing, analysing and changing the
   thresholds never touch the library; the server writes into it only when an event is applied (Toteuta) or
-  restored (Palauta karsitut).
+  restored (Palauta karsitut, or single shots from Karsitut).
 - **Only reviewed shots are applied.** Shots without a decision of your own (keep or reject) are never touched,
   whatever their automatic verdict. Stars count as a keep, so a shot you gave stars is always applied.
 - **Rejects go to `_karsitut/`** in the event folder, together with their RAW, JPEG and sidecars.
 - **XMP is merged, not replaced**: only the rating and label are written, everything else in the sidecar stays.
-- **Every apply is logged and can be reversed** with Palauta karsitut.
+- **Every apply is logged and can be reversed** with Palauta karsitut, or one shot at a time from Karsitut.
 - **The server listens on loopback only** by default.
 
 `karsija scan` never moves photos. Its `--write-xmp` is the one exception to the rules above: it writes the automatic
@@ -274,7 +275,7 @@ the sidecars get their earlier content back, and the sidecars the apply created 
 sidecar changed since the apply (e.g. in darktable) is copied there before its earlier content is written back.
 Nothing is deleted; `_karsitut/` is removed only if the apply made it and it is empty again. A shot none of whose
 moved files is found (deleted by hand) is left out of the grid. Only the newest apply of an event not yet restored
-can be restored, so restore them newest first. A file the apply was to write through a path that now leads out of
+can be restored, so restore them newest first; to get single shots back, use [Karsitut](#karsitut). A file the apply was to write through a path that now leads out of
 the library (a symlink put there since) stops the restore before it changes anything. Your decisions stay as they
 were (though Ctrl+Z still cannot undo them), so the event can be applied again.
 
@@ -282,6 +283,28 @@ Every operation is logged before anything changes, in the server's database and 
 `<event>/_karsitut/karsija-apply-<id>.json` (with each sidecar's earlier content), so an apply cut short by a crash
 or a full disk can still be restored: restore checks each operation against the files rather than trusting the log.
 A restore cut short can be run again.
+
+### Karsitut
+
+Under the grid, **Karsitut** (folded; it shows the count and their size on disk) lists the event's shots that an
+apply moved into `_karsitut/`, each with its preview, its size on disk (RAW, JPEG and sidecars together) and a
+checkbox. A preview that is not in the cache (e.g. removed by `cache prune`) is made from the moved file. **Palauta
+valitut** restores the selected shots on their own, without undoing the rest of their apply:
+
+- Each shot's RAW, JPEG and sidecars move back, and the sidecars get their content from before the apply, just as
+  Palauta karsitut would do for them: a sidecar the apply created moves into `~/.cache/karsija/undone/<id>/`, and one
+  changed since the apply is copied there before its earlier content is written back. Nothing is deleted.
+- Nothing is overwritten. If a file of a shot is in the event folder again under the same name (or a moved file is
+  found nowhere), the restore says which and changes nothing, for any of the selected shots. A shot with a moved
+  file found nowhere is marked *puuttuu* and cannot be selected (Palauta karsitut brings back the files it finds).
+- Sidecars set aside are named with their folder in the message (*Kansio: …*).
+- The shot's reject decision is cleared: it is back in the grid without a decision (and with sidecars as before the
+  apply), so the next Toteuta leaves it alone until you decide again. Ctrl+Z does not bring the reject back.
+- It is logged: the operations restored are marked with the time in the server's database and in the apply's JSON
+  log, and **Toteutukset** counts the shots restored this way (*1 kuva palautettu erikseen*).
+- **Palauta karsitut** still reverses the rest of the apply afterwards; it leaves the shots restored on their own,
+  and any change you have made to them since, alone. A restored shot that you reject and apply again belongs to the
+  new apply.
 
 ### XMP sidecars
 
@@ -396,11 +419,11 @@ The server's thresholds are its own; `scan` takes the same five as flags (`--abs
 
 ### After upgrading to the 2048 px measure
 
-Sharpness used to be measured at 1024 px without the noise estimate. A database from before (schema 6 or older)
+Sharpness used to be measured at 1024 px without the noise estimate. A database from before (schema 7 or older)
 keeps its old analyses until they are replaced: every shot is analysed again on its event's next **Analysoi** (or
 `scan`), which takes as long as the first analysis did. Previews are named after the same signature, so they are
 made again too; `karsija cache prune --delete` removes the old ones afterwards. Your decisions stay. The stored
-thresholds are carried over once, when the database is upgraded to schema 7:
+thresholds are carried over once, when the database is upgraded to schema 8:
 
 - `abs_blur` stays as it is. The new scores are scaled so that a blurry shot scores about what it did before (on the
   synthetic test, shots that scored 10–12 before score 10–11 now, and 23–30 score 22–39), so the threshold cuts at
@@ -462,7 +485,7 @@ analysis and face detection time per shot. It writes nothing.
 
 `<hash>` is the first 16 hex digits of the SHA-256 of the resolved library root, so every library gets its own
 database. It is separate from the `scan` command's `karsija.sqlite`, so the server's first analysis repeats the work
-even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 7), after which an
+even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 8), after which an
 older karsija can no longer open it. Events analysed before schema 3 count as analysed, at the end of the last
 finished analysis job that covered them (with no time shown when there is none). Shots whose files have disappeared
 are left out of the event; if they come back, their decisions are still there.
@@ -500,7 +523,7 @@ the preview folder cannot be written, or when it is inside the library.
 
 `karsija cache prune` shows the size of the preview cache and how many previews no current shot uses: those of
 files that have changed since and of shots that are gone (including rejects moved into `_karsitut/`, which are
-made again if the apply is restored). It removes nothing unless given `--delete`. `--previews DIR` names the
+made again when Karsitut shows them or the apply is restored). It removes nothing unless given `--delete`. `--previews DIR` names the
 folder, as for `serve`.
 
 - **Libraries sharing the folder.** Every `serve` registers its library in `<preview folder>/libraries/`, and a
@@ -538,7 +561,7 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   capture data of every shot (time, exposure, aperture, ISO, focal length, camera, lens).
   Shots analysed by a version from before the 2048 px measure are analysed again (see
   [After upgrading](#after-upgrading-to-the-2048-px-measure)).
-  The first run with this version upgrades the database (schema 7); older versions of karsija can
+  The first run with this version upgrades the database (schema 8); older versions of karsija can
   no longer open it after that.
 
 `scan` does not move photos: review them in the browser (`karsija serve`) and move the rejects with Toteuta, which
@@ -632,7 +655,8 @@ use them). Toteuta and its history; paths are relative to the library root unles
 - `GET /api/events/{id}/applies`: the event's applies, newest first: `id`, `event_id`, `status` (`running`, `done`,
   `failed`, `undone`), `error` (why it failed or why its restore stopped), `started`, `finished` and `undone_at`
   (Unix seconds), `shots_moved`, `files_moved`, `xmp_created`, `xmp_updated` (as planned), `ops` and `done`
-  (operations planned and done) and `log` (its JSON log; once restored, an absolute path in the undone folder). An
+  (operations planned and done), `shots_restored` (shots restored on their own from Karsitut) and `log` (its JSON
+  log; once restored, an absolute path in the undone folder). An
   apply still running when the server stopped is `failed` after a restart, with `error` saying so, and can be
   restored. `404` for an unknown event.
 - `POST /api/applies/{id}/restore` reverses one. `409` when it is restored already, a newer apply of the event is
@@ -640,12 +664,25 @@ use them). Toteuta and its history; paths are relative to the library root unles
   library; nothing is changed then. `404` for an unknown apply. `500` when it stops part way (the reason is in the
   apply's `error`); run it again. Returns the `apply`, `missing` (moved files found nowhere), and as absolute paths:
   `created` (the sidecars the apply created), `changed` (copies of sidecars changed since the apply), `log` (where
-  the log went; `null` if it could not be moved) and `undone_dir` (the apply's folder in the undone folder).
+  the log went; `null` if it could not be moved) and `undone_dir` (the apply's folder in the undone folder). The
+  operations of shots restored on their own are left alone.
+- `GET /api/events/{id}/moved`: Karsitut, the event's shots moved by an apply not restored, oldest first, each as in
+  `/api/events/{id}` (with its `preview` URLs, which serve the moved files) and with `apply_id`, `moved_files`
+  (`path` where each file is now and its `size` in bytes, `null` when it is found nowhere), `size` (their total) and
+  `missing`, and `size`, the total of all of them. `404` for an unknown event.
+- `POST /api/events/{id}/moved/restore` with `{"shot_ids": [12, 15]}` restores those shots on their own (see
+  [Karsitut](#karsitut)) and returns `restored` (their ids) and, as absolute paths, `created` and `changed` as for a
+  restore. `409` when a shot is not a moved shot of the event, a file of it is back in its place under the same name,
+  a moved file is found nowhere or a path now leads out of the library; nothing is changed then. `404` for an unknown
+  shot, `422` for an empty list. `500` when it stops part way (with the reason); the shots restored until then
+  stay restored, so run it again for the rest.
 
 ```sh
 TOKEN=$(curl -s localhost:8765/api/events/1/apply-plan | python3 -c 'import json,sys; print(json.load(sys.stdin)["confirm_token"])')
 curl -X POST localhost:8765/api/events/1/apply -H 'Content-Type: application/json' -d "{\"confirm_token\": \"$TOKEN\"}"
 curl -X POST localhost:8765/api/applies/1/restore -H 'Content-Type: application/json'
+curl localhost:8765/api/events/1/moved
+curl -X POST localhost:8765/api/events/1/moved/restore -H 'Content-Type: application/json' -d '{"shot_ids": [12]}'
 ```
 
 ### Previews

@@ -85,7 +85,7 @@ def test_older_analyses_are_misses(tmp_path: Path, old: str) -> None:
     store.close()
 
 
-def test_upgrade_to_7_carries_shares_over(tmp_path: Path) -> None:
+def test_upgrade_to_8_carries_shares_over(tmp_path: Path) -> None:
     """Stored rel_blur and sim_keep become the shares of the new measure; abs_blur and the rest stay. Events become
     not analysed."""
     path = tmp_path / "karsija.sqlite"
@@ -95,7 +95,7 @@ def test_upgrade_to_7_carries_shares_over(tmp_path: Path) -> None:
     store.put(event, Shot(key="/lib/a.jpg", files=["/lib/a.jpg"], sharp=50.0), "v5|a")
     store.mark_analysed([event], 1000.0)
     store.commit()
-    store.db.execute("PRAGMA user_version = 6")
+    store.db.execute("PRAGMA user_version = 7")  # as main's schema 7 (restored operations) left it
     store.close()
 
     store = Store(path)
@@ -244,8 +244,8 @@ def test_upgrade_from_schema_1(tmp_path: Path) -> None:
 
 @pytest.fixture
 def keep_analysed_at(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Leave out the schema 7 step, which marks every event as not analysed, to see what the schema 3 step set."""
-    monkeypatch.setattr(Store, "_upgrade_to_7", lambda self: None)
+    """Leave out the schema 8 step, which marks every event as not analysed, to see what the schema 3 step set."""
+    monkeypatch.setattr(Store, "_upgrade_to_8", lambda self: None)
 
 
 @pytest.mark.usefixtures("keep_analysed_at")
@@ -263,7 +263,7 @@ def test_upgrade_from_schema_1_without_jobs(tmp_path: Path) -> None:
 
 
 def test_upgrade_from_schema_2_ends_not_analysed(tmp_path: Path) -> None:
-    """All the way to schema 7, an event judged before is not analysed: its scores are of the old measure."""
+    """All the way to schema 8, an event judged before is not analysed: its scores are of the old measure."""
     path = tmp_path / "karsija.sqlite"
     db = sqlite3.connect(path)
     db.executescript(without_analysed_at(SCHEMA) + "PRAGMA user_version = 2;")
@@ -547,3 +547,21 @@ def test_folder_changes(tmp_path: Path) -> None:
 
     with pytest.raises(OSError):
         folder_changes(root, root / "2025" / "2025-06-02-gone", shots)
+
+
+def test_upgrade_to_7_records_restored_operations(tmp_path: Path) -> None:
+    path = tmp_path / "v6.sqlite"
+    v6 = SCHEMA.replace(
+        "    restored     REAL,                          -- when its shot was restored on its own (Karsitut)\n", ""
+    )
+    assert v6 != SCHEMA
+    db = sqlite3.connect(path)
+    db.executescript(v6 + "PRAGMA user_version = 6;")
+    db.execute("INSERT INTO events (id, rel_path, year, name) VALUES (1, '2025/2025-06-01-x', 2025, 'x')")
+    db.execute("INSERT INTO applies (id, event_id, status, started) VALUES (1, 1, 'done', 0)")
+    db.execute("INSERT INTO apply_ops (apply_id, seq, kind, src, done) VALUES (1, 0, 'xmp_create', 'a.xmp', 1)")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    assert store.db.execute("SELECT done, restored FROM apply_ops").fetchone() == (1, None)

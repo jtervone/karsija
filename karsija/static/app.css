@@ -278,6 +278,20 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 /* the restore question gets a line of its own instead of squeezing the row */
 .applies .action.confirming { grid-column: 1 / -1; text-align: left; }
 .restore-message { overflow-wrap: anywhere; }
+.karsitut { margin-top: 2rem; border-top: 1px solid var(--line); }
+.karsitut summary { cursor: pointer; padding: .4rem 0; }
+.karsitut summary h2 { display: inline; margin: 0; }
+.karsitut-bar { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem 1.2rem; margin: .4rem 0; }
+.karsitut .confirm { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: .5rem; }
+.moved {
+  list-style: none; padding: 0; margin: .5rem 0; display: grid; gap: .6rem;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+}
+.moved li { border: 2px solid transparent; border-radius: 4px; padding: .3rem; background: var(--panel-hi); }
+.moved li.selected { border-color: var(--best); }
+.moved label { display: flex; flex-direction: column; gap: .2rem; cursor: pointer; font-size: .85rem; }
+.moved img { width: 100%; aspect-ratio: 3 / 2; object-fit: contain; background: #000; }
+.moved-name { overflow-wrap: anywhere; }
 .applies .status { color: var(--muted); }
 .applies .apply-done .status { color: var(--best); }
 .applies .apply-failed .status { color: var(--blurry); }

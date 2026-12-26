@@ -30,7 +30,7 @@ DEFAULT_SETTINGS: dict[str, float] = {
 VERDICT_FI = {"best": "Paras", "keep": "Pidä", "similar": "Samankaltainen", "blurry": "Epäterävä", "error": "Virhe"}
 
 # Share of a sharp shot's sharpness kept by a blurred copy, measured at 1024 px without noise handling (before
-# schema 7) and at SHARP_EDGE with it (now), on synthetic 6000 px scenes blurred by Gaussians of sigma 0.4-8 px.
+# schema 8) and at SHARP_EDGE with it (now), on synthetic 6000 px scenes blurred by Gaussians of sigma 0.4-8 px.
 # ``convert_share`` carries a stored ``rel_blur`` or ``sim_keep`` over to the new measure along it.
 _SHARE_OLD = (0.0, 0.036, 0.070, 0.175, 0.302, 0.525, 0.674, 0.828, 0.909, 0.984, 1.0)
 _SHARE_NEW = (0.0, 0.008, 0.013, 0.032, 0.067, 0.177, 0.310, 0.540, 0.722, 0.946, 1.0)

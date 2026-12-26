@@ -584,3 +584,177 @@ def test_api_conflict_and_unknown_event(lib: Lib, client: TestClient) -> None:
     assert client.get("/api/events/999/apply-plan").status_code == 404
     assert client.get("/api/events/999/applies").status_code == 404
     assert post(client, "/api/events/999/apply", {"confirm_token": "x"}).status_code == 404
+
+
+# --------------------------------------------------------------------------- #
+# Karsitut: one moved shot restored on its own
+# --------------------------------------------------------------------------- #
+def test_one_shot_is_restored_with_its_sidecars_and_the_rest_of_the_apply_stays_restorable(lib: Lib) -> None:
+    before = tree(lib.root)
+    apply_id = applies.apply(lib.store, lib.root, plan(lib))
+    a, dsc = lib.shot_id("a.jpg"), lib.shot_id("DSC_1.NEF")
+
+    result = applies.restore_shots(lib.store, lib.root, [dsc], lib.undone)
+    assert result == {"restored": [dsc], "created": [], "changed": []}
+    for name in ("DSC_1.NEF", "DSC_1.JPG", "DSC_1.NEF.xmp", "DSC_1.JPG.xmp", "DSC_1.xmp"):
+        assert (lib.event / name).read_bytes() == FILES[name], name  # the sidecars with their earlier content
+        assert not (lib.event / REJECT_DIR / name).exists()
+    assert lib.states()["DSC_1.NEF"] == "present" and lib.states()["a.jpg"] == "moved"
+    # the reject decision is cleared: the next apply leaves the shot alone
+    row = lib.store.db.execute("SELECT user_verdict, rating, decided_at FROM shots WHERE id = ?", (dsc,)).fetchone()
+    assert row == (None, None, None)
+    assert dsc not in [m["shot_id"] for m in applies.plan_json(plan(lib), lib.root)["move"]]
+
+    info = applies.apply_info(lib.store, lib.root, apply_id)
+    assert info is not None and (info["status"], info["shots_moved"], info["shots_restored"]) == ("done", 3, 1)
+    log = json.loads((lib.event / REJECT_DIR / f"karsija-apply-{apply_id}.json").read_text())
+    restored = {op["src"] for op in log["ops"] if op["restored"]}
+    assert f"{EVENT}/DSC_1.NEF" in restored and f"{EVENT}/a.jpg" not in restored
+    assert {m["shot_id"] for m in applies.moved_shots(lib.store, lib.root, lib.event_id)} == {
+        a,
+        lib.shot_id("e.jpg"),
+    }
+
+    # sidecars edited after the shot came back are not touched by the apply's restore
+    (lib.event / "DSC_1.xmp").write_text("edited in darktable")
+    applies.restore(lib.store, lib.root, apply_id, lib.undone)
+    assert (lib.event / "DSC_1.xmp").read_text() == "edited in darktable"
+    (lib.event / "DSC_1.xmp").write_bytes(FILES["DSC_1.xmp"])
+    assert tree(lib.root) == before
+    assert set(lib.states().values()) == {"present"}
+
+
+def test_a_sidecar_the_apply_created_goes_to_the_undone_folder(lib: Lib) -> None:
+    apply_id = applies.apply(lib.store, lib.root, plan(lib))
+    result = applies.restore_shots(lib.store, lib.root, [lib.shot_id("e.jpg")], lib.undone)
+    assert result["created"] == [str(lib.undone / str(apply_id) / EVENT / "e.xmp")]
+    assert (lib.event / "e.jpg").read_bytes() == FILES["e.jpg"]
+    assert not (lib.event / "e.xmp").exists() and not (lib.event / REJECT_DIR / "e.xmp").exists()
+    assert xmp(lib.undone / str(apply_id) / EVENT / "e.xmp") == ("-1", "Red")
+
+
+def test_a_name_in_use_is_reported_and_nothing_changes(lib: Lib) -> None:
+    applies.apply(lib.store, lib.root, plan(lib))
+    (lib.event / "a.xmp").write_bytes(b"a new sidecar")
+    before, states = tree(lib.root), lib.states()
+    with pytest.raises(applies.ApplyConflict, match="a.xmp"):
+        applies.restore_shots(lib.store, lib.root, [lib.shot_id("e.jpg"), lib.shot_id("a.jpg")], lib.undone)
+    assert tree(lib.root) == before and lib.states() == states  # e.jpg, checked first, did not move either
+
+
+def test_a_moved_file_found_nowhere_is_reported(lib: Lib) -> None:
+    applies.apply(lib.store, lib.root, plan(lib))
+    (lib.event / REJECT_DIR / "e.jpg").unlink()
+    with pytest.raises(applies.ApplyConflict, match="ei löydy"):
+        applies.restore_shots(lib.store, lib.root, [lib.shot_id("e.jpg")], lib.undone)
+
+
+def test_only_a_shot_moved_by_an_apply_in_effect_can_be_restored(lib: Lib) -> None:
+    with pytest.raises(applies.ApplyConflict, match="ei ole karsittu"):
+        applies.restore_shots(lib.store, lib.root, [lib.shot_id("a.jpg")], lib.undone)
+    with pytest.raises(LookupError):
+        applies.restore_shots(lib.store, lib.root, [999], lib.undone)
+    apply_id = applies.apply(lib.store, lib.root, plan(lib))
+    applies.restore_shots(lib.store, lib.root, [lib.shot_id("a.jpg")], lib.undone)
+    with pytest.raises(applies.ApplyConflict, match="ei ole karsittu"):
+        applies.restore_shots(lib.store, lib.root, [lib.shot_id("a.jpg")], lib.undone)
+    applies.restore(lib.store, lib.root, apply_id, lib.undone)
+    with pytest.raises(applies.ApplyConflict, match="ei ole karsittu"):
+        applies.restore_shots(lib.store, lib.root, [lib.shot_id("e.jpg")], lib.undone)
+
+
+def test_a_restored_shot_rejected_again_belongs_to_the_newer_apply(lib: Lib) -> None:
+    before = tree(lib.root)
+    first = applies.apply(lib.store, lib.root, plan(lib))
+    a = lib.shot_id("a.jpg")
+    applies.restore_shots(lib.store, lib.root, [a], lib.undone)
+    lib.store.db.execute("UPDATE shots SET user_verdict = 'reject' WHERE id = ?", (a,))
+    second = applies.apply(lib.store, lib.root, plan(lib))
+    assert {m["shot_id"]: m["apply_id"] for m in applies.moved_shots(lib.store, lib.root, lib.event_id)}[a] == second
+    applies.restore(lib.store, lib.root, second, lib.undone)
+    applies.restore(lib.store, lib.root, first, lib.undone)
+    assert tree(lib.root) == before
+
+
+def test_moved_shots_tell_where_the_files_are_and_their_size(lib: Lib) -> None:
+    apply_id = applies.apply(lib.store, lib.root, plan(lib))
+    shots = {m["shot_id"]: m for m in applies.moved_shots(lib.store, lib.root, lib.event_id)}
+    e = shots[lib.shot_id("e.jpg")]
+    assert e["apply_id"] == apply_id
+    paths = [f"{EVENT}/{REJECT_DIR}/e.jpg", f"{EVENT}/{REJECT_DIR}/e.xmp"]
+    assert [f["path"] for f in e["files"]] == paths
+    assert e["size"] == sum((lib.root / p).stat().st_size for p in paths) and e["missing"] == []
+    assert applies.moved_files(lib.store, lib.shot_id("e.jpg")) == {
+        str(lib.event / "e.jpg"): str(lib.root / paths[0]),
+        str(lib.event / "e.xmp"): str(lib.root / paths[1]),
+    }
+    assert applies.moved_files(lib.store, lib.shot_id("b.jpg")) is None
+
+
+def test_api_moved_shots_with_previews_and_restore(lib: Lib, tmp_path: Path) -> None:
+    from PIL import Image
+
+    Image.new("RGB", (64, 48), "red").save(lib.event / "a.jpg", "JPEG")
+    sig = Store.signature([str(lib.event / "a.jpg")], lib.root)
+    lib.store.db.execute("UPDATE shots SET sig = ? WHERE key = ?", (sig, f"{EVENT}/a.jpg"))
+    lib.store.commit()
+    app = create_app(lib.root, tmp_path / "state.sqlite", workers=1, undone_dir=lib.undone, preview_dir=tmp_path / "p")
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        token = client.get(f"/api/events/{lib.event_id}/apply-plan").json()["confirm_token"]
+        assert post(client, f"/api/events/{lib.event_id}/apply", {"confirm_token": token}).status_code == 200
+
+        data = client.get(f"/api/events/{lib.event_id}/moved").json()
+        by_name = {s["name"]: s for s in data["shots"]}
+        assert sorted(by_name) == ["DSC_1.NEF", "a.jpg", "e.jpg"]
+        a = by_name["a.jpg"]
+        assert [f["path"] for f in a["moved_files"]][0] == f"{EVENT}/{REJECT_DIR}/a.jpg"
+        assert data["size"] == sum(s["size"] for s in data["shots"]) > 0
+        # the preview was never cached: it is made from the moved file, under the shot's own version
+        assert not list((tmp_path / "p").glob("*.jpg"))
+        resp = client.get(a["preview"]["grid"])
+        assert resp.status_code == 200 and resp.headers["content-type"] == "image/jpeg"
+        assert "immutable" in resp.headers["cache-control"]
+        assert client.get(a["original_size"]).json() == {"w": 64, "h": 48}
+        assert client.get(a["preview"]["original"]).status_code == 200
+
+        url = f"/api/events/{lib.event_id}/moved/restore"
+        assert post(client, url, {"shot_ids": [999]}).status_code == 404
+        assert post(client, url, {"shot_ids": [lib.shot_id("b.jpg")]}).status_code == 409
+        assert post(client, url, {"shot_ids": []}).status_code == 422
+        resp = post(client, url, {"shot_ids": [a["id"]]})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["restored"] == [a["id"]]
+        assert (lib.event / "a.jpg").exists()
+        assert [s["name"] for s in client.get(f"/api/events/{lib.event_id}/moved").json()["shots"]] == [
+            "DSC_1.NEF",
+            "e.jpg",
+        ]
+        event = client.get(f"/api/events/{lib.event_id}").json()
+        shot = next(s for g in event["groups"] for s in g["shots"] if s["name"] == "a.jpg")
+        assert shot["user_verdict"] is None
+        again = post(client, url, {"shot_ids": [a["id"]]})  # a second tab: named by its file, not its id
+        assert again.status_code == 409 and "a.jpg" in again.json()["detail"]
+        history = client.get(f"/api/events/{lib.event_id}/applies").json()["applies"]
+        assert history[0]["shots_restored"] == 1
+        assert post(client, f"/api/applies/{history[0]['id']}/restore").status_code == 200
+
+
+def test_a_single_restore_cut_short_can_be_run_again(lib: Lib, monkeypatch: pytest.MonkeyPatch) -> None:
+    apply_id = applies.apply(lib.store, lib.root, plan(lib))
+    dsc = lib.shot_id("DSC_1.NEF")
+    real, calls = applies._move, [0]
+
+    def flaky(src: Path, dst: Path) -> None:
+        calls[0] += 1
+        if calls[0] == 3:
+            raise OSError(28, "No space left on device", str(dst))
+        real(src, dst)
+
+    monkeypatch.setattr(applies, "_move", flaky)
+    with pytest.raises(applies.ApplyFailed, match="No space"):
+        applies.restore_shots(lib.store, lib.root, [dsc], lib.undone)
+    assert lib.store.db.execute("SELECT error FROM applies WHERE id = ?", (apply_id,)).fetchone() == ("",)
+    assert lib.states()["DSC_1.NEF"] == "moved"
+    applies.restore_shots(lib.store, lib.root, [dsc], lib.undone)
+    for name in ("DSC_1.NEF", "DSC_1.JPG", "DSC_1.NEF.xmp", "DSC_1.JPG.xmp", "DSC_1.xmp"):
+        assert (lib.event / name).read_bytes() == FILES[name], name
