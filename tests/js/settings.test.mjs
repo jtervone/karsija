@@ -1,7 +1,7 @@
 // Unit tests of the Asetukset panel's calculations: run by tests/test_ui_js.py (`node --test`).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { axisEnd, blurLimit, changes, histogram, median, position, ticks, valueAt } from '../../karsija/static/settings.js';
+import { axisEnd, blurLimit, changes, histogram, median, position, staleSharpness, ticks, valueAt } from '../../karsija/static/settings.js';
 
 const DEFAULTS = { gap: 3, hamming: 40, abs_blur: 10, rel_blur: 0.25, sim_keep: 0 };
 
@@ -55,4 +55,10 @@ test('the ticks are the powers of ten up to the end of the axis, and end even wh
   assert.deepEqual(ticks(1000), [0, 1, 10, 100, 1000]);
   assert.deepEqual(ticks(5), [0, 1]);
   assert.ok(ticks(Infinity).length <= 20);
+});
+
+test('the sharpness is stale when the event has shots but is not analysed with the current measure', () => {
+  assert.equal(staleSharpness({ event: { analysed_at: null }, sharpness: [12, 40] }), true);
+  assert.equal(staleSharpness({ event: { analysed_at: null }, sharpness: [] }), false);
+  assert.equal(staleSharpness({ event: { analysed_at: 1700000000 }, sharpness: [12, 40] }), false);
 });

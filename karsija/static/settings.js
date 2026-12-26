@@ -162,6 +162,14 @@ export function SharpnessHistogram({ values, settings }) {
 }
 
 /**
+ * Whether the event's sharpness values are stale (`data` of `/api/events/<id>`): it has shots but is not analysed
+ * with the current measure (e.g. after an upgrade), so Käytä skips it and the histogram shows old values.
+ */
+export function staleSharpness(data) {
+  return data.event.analysed_at == null && data.sharpness.length > 0;
+}
+
+/**
  * The thresholds of every event, with the sharpness of this one (`data` of `/api/events/<id>`). The histogram's
  * lines follow the sliders at once; Käytä stores them, and the server groups and judges every analysed event again
  * from the stored metrics. `onApplied(answer)` then reloads the event. `hidden`: closed, keeping a changed draft.
@@ -201,6 +209,8 @@ export function SettingsPanel({ data, hidden, onApplied, onClose }) {
       <span class="muted">koskevat kaikkia tapahtumia</span>
       <button class="dismiss" onClick=${onClose} title="Sulje (Esc)" aria-label="Sulje">×</button>
     </header>
+    ${staleSharpness(data) && html`<p class="muted stale">Tapahtumaa ei ole analysoitu nykyisellä mittarilla:
+      terävyydet ovat vanhoja, eikä Käytä arvioi sitä uudelleen. Analysoi se <a href="#/">Kirjastossa</a>.</p>`}
     <div class="settings-body">
       ${values.length > 0
         ? html`<${SharpnessHistogram} values=${values} settings=${draft} />`

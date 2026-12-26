@@ -357,6 +357,7 @@ kbd {
 .settings-panel > header { display: flex; align-items: baseline; gap: .8rem; }
 .settings-panel h2 { margin: 0; font-size: 1.1rem; }
 .settings-panel .dismiss { margin-left: auto; padding: 0 .5rem; }
+.settings-panel .stale { margin: .4rem 0 0; font-size: .9rem; }
 .settings-body { display: flex; flex-wrap: wrap; gap: 1rem 2rem; margin-top: .5rem; }
 .sharpness { margin: 0; flex: 1 1 24rem; max-width: 36rem; min-width: 0; }
 .sharpness svg { display: block; width: 100%; height: auto; }
