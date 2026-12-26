@@ -87,6 +87,17 @@ cache, so a second run mostly regroups), **Analysoi kaikki** the whole library, 
 counts update when it finishes. While **Analysoi kaikki** runs, the events show *mukana kirjaston analyysissä*
 instead of their own button: they are part of that analysis and cannot be started on their own meanwhile.
 
+The counts are those of the last analysis. Kirjasto also compares each analysed event's folder with the shots
+stored for it and marks the event when they differ, for example **12 uutta kuvaa, 1 kuva puuttuu**: new shots (not
+analysed yet, or back after being missing), changed ones (a file added to the shot, removed or modified since: its
+size or modification time differs) and missing ones. Shots moved to the event's `_karsitut/` folder, by Toteuta or
+by hand, do not count as missing. Such an event's **Analysoi uudelleen** is highlighted and it is not shown as
+*valmis*, as its new shots are not reviewed. The check lists each folder and its `_karsitut/` once and reads each
+file's size and time (no file is opened), several folders at a time; the list is shown without waiting for it, so a
+large library or a network drive only delays the marks. A library of 200 events and 100 000 shots (150 000 files)
+on a local SSD takes about 0.9 seconds; on a network drive it depends on how fast the drive answers. The page checks
+again when it is loaded and when an analysis ends.
+
 If an analysis fails, its error stays on the event's row (or under **Analysoi kaikki**) until the event is analysed
 again; the page forgets it on reload. An analysis cut short by stopping the server fails with *keskeytyi*. While
 the server cannot be reached, a banner says so, and the page reconnects, shows the analyses that ended meanwhile
@@ -486,7 +497,12 @@ The server can also be used through its JSON API. With `--docs`, the API is list
 ```sh
 curl -X POST localhost:8765/api/analyse -H 'Content-Type: application/json' -d '{"scope": "all"}'
 curl localhost:8765/api/library                  # events with shot counts and analysed_at; an event id also works as "scope"
+curl localhost:8765/api/library/changes          # new, changed and missing shots of the analysed events
 ```
+
+`/api/library/changes` returns `{"events": {"<id>": {"new": n, "changed": n, "missing": n}}, "seconds": s}`:
+only the analysed events whose folder differs from their stored shots, as the next analysis would find them (see
+[Kirjasto](#kirjasto)), and how long the check took. An event whose folder cannot be read is left out.
 
 `analysed_at` (in `/api/library` and in `event` of `/api/events/{id}`) is when the last server analysis that
 covered the event finished, in Unix seconds: `null` if none has, `0` if one has but its time is not known (events
