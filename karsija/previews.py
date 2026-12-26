@@ -1,7 +1,8 @@
 """Preview cache: JPEG previews of a shot in two sizes, upright, outside the library, and its full-resolution image.
 
 ``<cache dir>/<first 32 hex of sha256(signature)>-<size>.jpg``. The signature (``Store.signature``) changes with
-the path, size or mtime of any file of the shot, so a changed file gets a new preview; old ones are left behind.
+the path, size or mtime of any file of the shot, so a changed file gets a new preview; old ones stay until
+``karsija cache prune`` (``cache.py``) removes them.
 A shot is previewed from the same file the analysis reads (``library.source_file``): its JPEG when it has one
 (RAW+JPEG pair), then its HEIC, otherwise the RAW's embedded preview.
 
