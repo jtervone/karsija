@@ -38,8 +38,11 @@ def configured_path() -> Path:
     return Path(env).expanduser() if env else MODEL_PATH
 
 
-def problem() -> str | None:
-    """Why no faces are looked for (no model file, or one that cannot be read), in Finnish; None when they are."""
+def problem(warn: bool = True) -> str | None:
+    """Why no faces are looked for (no model file, or one that cannot be read), in Finnish; None when they are.
+
+    A model that cannot be read is told on stderr once per process and file; ``warn=False`` leaves that to the caller
+    (``karsija faces`` prints the problem itself)."""
     path = configured_path()
     where = f" ({MODEL_ENV})" if os.environ.get(MODEL_ENV) else ""
     if not path.is_file():
@@ -51,7 +54,8 @@ def problem() -> str | None:
             _detector(path)
         except cv2.error as e:
             _unusable[key] = f"Kasvomallia {path}{where} ei voi lukea: {str(e).strip().splitlines()[-1]}"
-            print(f"karsija: {_unusable[key]}; kasvoja ei etsitä", file=sys.stderr)  # once per process and file
+            if warn:
+                print(f"karsija: {_unusable[key]}; kasvoja ei etsitä", file=sys.stderr)  # once per process and file
     return _unusable.get(key)
 
 

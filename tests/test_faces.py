@@ -60,6 +60,21 @@ def test_unreadable_model_is_no_model(
     assert capsys.readouterr().err.strip() == problem
 
 
+def test_faces_command_tells_unreadable_model_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, library: Library, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`karsija faces` as the first to meet a broken model prints its problem once, not also the stderr warning."""
+    from karsija.cli import main
+
+    model = tmp_path / "fresh-pointer.onnx"
+    model.write_text("version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 232589\n")
+    monkeypatch.setenv(faces.MODEL_ENV, str(model))
+    assert main(["faces", str(library.root)]) == 1
+    err = capsys.readouterr().err
+    assert err.count("ei voi lukea") == 1 and err.strip() == faces.problem()
+    assert capsys.readouterr().err == ""  # already known: not told again
+
+
 def test_main_faces_drops_small_faces_behind() -> None:
     assert faces.main_faces([]) == []
     big, near, far = (0, 0, 100, 100), (200, 0, 60, 60), (400, 0, 40, 40)
