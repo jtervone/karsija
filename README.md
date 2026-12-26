@@ -157,7 +157,7 @@ otherwise around the centre of the selected pane (or, if its image would not enl
 would). One viewport drives them all, its centre as fractions of each image and its size as the length of the
 image's long edge, so the same spot shows at the same size even where the previews differ in size, shape or
 orientation. The zoom is 100 % of the pane zoomed in on: one pixel of its full-resolution image per screen pixel
-(200 % on a 2× screen, as in the loupe), and each pane's label shows its own; a pane whose image would not enlarge
+(or 200 %, as in the loupe), and each pane's label shows its own; a pane whose image would not enlarge
 stays fitted, labelled *sovitettu, ei suurennettavissa*. Each zoomed-in pane loads its own full-resolution image as
 the loupe does, with its 2560 px preview standing in until then.
 Drag any zoomed pane to pan them all; a click on the selected pane or Z fits them again. The zoom stays while ← →
@@ -190,7 +190,7 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 | Space | accept the suggestion for the group's shots that have no decision yet (also those a filter hides) and go to the next group (in compare, the next group with two or more shots shown) |
 | Ctrl+Z | undo the last decision (a Space counts as one); again to go further back |
 | Enter, C | open the shot (in compare, the selected one) in the loupe, compare the group's shots |
-| Z | in the loupe and compare: zoom in (100 % of the original, or 200 % on a 2× screen) around the pointer (or the centre; in compare, of the selected pane) / fit |
+| Z | in the loupe and compare: zoom in (100 % of the original; 200 % on a 2× screen when the original is small) around the pointer (or the centre; in compare, of the selected pane) / fit |
 | Esc | back to the grid; in the grid, closes the message under the toolbar, then Asetukset |
 | ? | all of these on the page |
 
@@ -564,7 +564,9 @@ be smaller too. Nearly all of a shot's cache space is the full size (see [Where 
 `size=original` returns the full-resolution image the previews are made from, for 100 % zoom: an upright JPEG is
 sent as it is from the library; anything else (a JPEG with an EXIF rotation, HEIC, PNG, TIFF, WebP, a RAW's
 embedded preview) is decoded at full size, turned upright and cached on the first request, at most two at a time
-(a 24 MP one peaks at about 190 MB of server memory while it is made). The analysis never makes it.
+(a 24 MP one peaks at about 190 MB of server memory while it is made). The analysis never makes it. For a RAW, it
+is the embedded preview, not the sensor's full resolution; a RAW without one gets the same half-size conversion
+the previews are made from.
 `GET /api/shots/{id}/original` gives its size as served, `{"w": 6048, "h": 4024}`, read from the file's headers
 without decoding it, or `null` for a RAW without an embedded preview.
 

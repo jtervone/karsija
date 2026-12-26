@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { position } from '../../karsija/static/event.js';
-import { clampZoom, faceText, fmtAperture, fmtExposure, fmtFocal, fmtIso, fmtShare, guessSize, layout, pan, shotSize,
-  stageLabel, wantsOriginal, zoomAt, zoomLabel, zoomScale }
+import { clampZoom, faceText, fmtAperture, fmtExposure, fmtFocal, fmtIso, fmtShare, guessSize, labelContent, layout,
+  pan, shotSize, stageLabel, wantsOriginal, zoomAt, zoomLabel, zoomScale }
   from '../../karsija/static/loupe.js';
 import { Order } from '../../karsija/static/review.js';
 
@@ -92,12 +92,28 @@ test('the full-resolution image loads only when zoomed in, and only when larger 
 test('stage label', () => {
   const zoomed = { s: 1, zoomed: true };
   const idle = { loading: false, failed: false };
-  assert.equal(stageLabel(zoomed, 1, false, idle), '100 %');
-  assert.equal(stageLabel(zoomed, 1, false, { ...idle, loading: true }), '100 % · ladataan täyttä tarkkuutta…');
-  assert.equal(stageLabel(zoomed, 1, true, { ...idle, loading: true }), '100 % · ladataan…');
-  assert.equal(stageLabel(zoomed, 2, false, { loading: false, failed: true }),
-    '200 % · täyttä tarkkuutta ei saatu, näkyvissä esikatselu');
-  assert.equal(stageLabel({ s: 0.3, zoomed: false }, 1, true, idle), 'ladataan…');
+  const text = (label) => label.parts.join(' · ');
+  assert.equal(text(stageLabel(zoomed, 1, false, idle)), '100 %');
+  assert.equal(text(stageLabel(zoomed, 1, false, { ...idle, loading: true })), '100 % · ladataan täyttä tarkkuutta…');
+  assert.equal(text(stageLabel(zoomed, 1, true, { ...idle, loading: true })), '100 % · ladataan…');
+  assert.equal(stageLabel(zoomed, 1, false, idle).failure, null);
+  // the failure is apart from the text, to be shown in the error colour
+  assert.deepEqual(stageLabel(zoomed, 2, false, { loading: false, failed: true }),
+    { parts: ['200 %'], failure: 'täyttä tarkkuutta ei saatu, näkyvissä esikatselu' });
+  assert.deepEqual(stageLabel({ s: 0.3, zoomed: false }, 1, true, { loading: false, failed: true }),
+    { parts: ['ladataan…'], failure: null });
+});
+
+test('stage label content puts the failure in an error span', () => {
+  assert.deepEqual(labelContent({ parts: ['100 %'], failure: null }), ['100 %', null, null]);
+  const [text, sep, span] = labelContent({ parts: ['200 %'], failure: 'ei saatu' });
+  assert.equal(text, '200 %');
+  assert.equal(sep, ' · ');
+  assert.equal(span.props.class, 'error');
+  assert.equal(span.props.children, 'ei saatu');
+  const [, none, only] = labelContent({ parts: [], failure: 'ei saatu' });
+  assert.equal(none, '');
+  assert.equal(only.props.class, 'error');
 });
 
 test('100 % near an edge leaves no gap; an axis that fits is centred', () => {

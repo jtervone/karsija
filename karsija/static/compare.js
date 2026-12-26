@@ -1,7 +1,7 @@
 // Vertailu: the shots of one group side by side, zoomed and panned together.
 import { DECISIONS, DecisionBadge, FaceMark, Stars, VERDICTS } from './grid.js';
-import { guessSize, layout, originalSize, place, sharpText, shotSize, sizeOf, stageLabel, useLastSize, useOriginal,
-  useSize, zoomAt, zoomLabel, zoomScale } from './loupe.js';
+import { guessSize, labelContent, layout, originalSize, place, sharpText, shotSize, sizeOf, stageLabel, useLastSize,
+  useOriginal, useSize, zoomAt, zoomLabel, zoomScale } from './loupe.js';
 import { SUGGESTION } from './review.js';
 import { html, preload, useEffect, useLayoutEffect, useRef, useState } from './ui.js';
 
@@ -217,6 +217,8 @@ function Pane({ shot, best, selected, view, setView, onSelect, onToggle, zooms, 
     title = 'Ei suurennettavissa: esikatselu näkyy jo kokonaan täydessä koossa. Klikkaa sovittaaksesi kaikki (Z)';
   }
   else if (canZoom) title = `Klikkaa: ${zoomLabel(zoomScale(stage, size, dpr), dpr)} tästä, muut samaan kohtaan (Z)`;
+  const label = stageLabel(box, dpr, !loaded, big);
+  if (unzoomed) label.parts.push('sovitettu, ei suurennettavissa');
   return html`<figure class=${`pane verdict-${shot.auto_verdict ?? 'none'}${selected ? ' selected' : ''}`}
       aria-current=${selected ? 'true' : undefined} data-shot=${shot.id}>
     <div ref=${stageRef} class=${cls} title=${title}
@@ -234,8 +236,7 @@ function Pane({ shot, best, selected, view, setView, onSelect, onToggle, zooms, 
       ${failed && html`<p class="stage-label error">
         Täysikokoista esikatselua ei voi näyttää; vain ruudukon pikkukuva.</p>`}
       ${!failed && (box?.zoomed || unzoomed || !loaded) && html`<span class="stage-label">
-        ${[stageLabel(box, dpr, !loaded, big), unzoomed && 'sovitettu, ei suurennettavissa'].filter(Boolean)
-          .join(' · ')}</span>`}
+        ${labelContent(label)}</span>`}
     </div>
     <${PaneInfo} shot=${shot} best=${best} />
   </figure>`;
