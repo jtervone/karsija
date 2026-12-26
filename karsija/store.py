@@ -719,11 +719,11 @@ class Store:
         self, sidecar: Path, text: str, rating: int | None, label: str, user_rating: int | None = None
     ) -> bool:
         """The rating and label of a sidecar are ones karsija wrote, not the user's own: none at all, a pair only
-        karsija's verdicts give (``OWN_PAIRS``, as ``scan --write-xmp`` writes them), a sidecar exactly as karsija
-        creates one for its values (``scan --write-xmp`` or an apply on a shot without one), the very content an apply
-        wrote into it that is not restored (nor its shot on its own), or, in a sidecar such an apply last wrote and
-        another program has rewritten since, values that apply would write (``user_rating``: the shot's stars in
-        karsija)."""
+        karsija's verdicts give (``OWN_PAIRS``: 3 / Green, 1 / Yellow, -1 / Red as ``scan --write-xmp`` writes them,
+        and the 5 / Green earlier versions wrote for the best), a sidecar exactly as karsija creates one for its
+        values (``scan --write-xmp`` or an apply on a shot without one), the very content an apply wrote into it that
+        is not restored (nor its shot on its own), or, in a sidecar such an apply last wrote and another program has
+        rewritten since, values that apply would write (``user_rating``: the shot's stars in karsija)."""
         if not rating and not label:
             return True
         if (rating, label) in OWN_PAIRS:
