@@ -120,18 +120,21 @@ def _db_files(db_path: Path) -> list[list[str]]:
         db.close()
 
 
-def used_etags(lib: Library) -> tuple[set[str], int]:
-    """Names (``previews.etag``) of the previews the library's shots use now, and the number of shots on disk.
+def used_etags(lib: Library) -> tuple[set[str], int, list[Path]]:
+    """Names (``previews.etag``) of the previews the library's shots use now, the number of shots on disk, and the
+    event folders that could not be listed.
 
     The shots are read from the event folders as the analysis reads them, and from the server database as the
-    preview requests read them, so a preview either of them would serve is kept.
+    preview requests read them, so a preview either of them would serve is kept. The shots of a folder that could
+    not be listed are unknown, so the caller must not remove anything when there are such folders.
     """
     on_disk: list[list[str]] = []
+    unreadable: list[Path] = []
     for ev in find_event_dirs(lib.root):
         try:
             on_disk += [files for _, files in collect_shots(ev)]
         except OSError:
-            continue
+            unreadable.append(ev)
     # the database keeps paths relative to the root (absolute in one from before schema 6): root / path is both
     in_db = [[str(lib.root / f) for f in files] for files in _db_files(lib.db)] if lib.db and lib.db.is_file() else []
     etags = set()
@@ -141,7 +144,7 @@ def used_etags(lib: Library) -> tuple[set[str], int]:
             etags.add(previews.etag(Store.signature(files, lib.root)))
         except (OSError, TypeError):
             continue  # gone (or changed into a folder) since it was listed: no current preview
-    return etags, len(on_disk)
+    return etags, len(on_disk), unreadable
 
 
 def scan_cache(cache_dir: Path, used: set[str], started: float) -> CacheScan:

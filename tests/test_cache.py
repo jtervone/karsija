@@ -162,6 +162,58 @@ def test_prune_refuses_when_a_library_is_unavailable(setup: dict[str, Any], caps
     assert {lib.root for lib in cache.registered_libraries(previews)} == {setup["b"].resolve()}
 
 
+def test_prune_refuses_a_named_root_that_is_not_a_folder(
+    setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A typo in a named root says so, not that the library is unavailable (and to --forget it, which can't work)."""
+    previews, typo = setup["previews"], setup["b"].parent / "bb"
+    assert main(["cache", "prune", str(typo), "--previews", str(previews), "--delete"]) == 1
+    err = capsys.readouterr().err
+    assert f"Kansiota ei löydy: {typo.resolve()}" in err and "--forget" not in err
+    assert all(p.exists() for p in setup["stale"])
+    assert {lib.root for lib in cache.registered_libraries(previews)} == {setup["a"].resolve()}
+
+
+def test_prune_named_root_without_events_gets_no_forget_hint(
+    setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--forget can't be given for a root that is also named: the hint is only for the registered ones."""
+    empty = setup["b"].parent / "empty"
+    empty.mkdir()
+    assert main(["cache", "prune", str(empty), "--previews", str(setup["previews"]), "--delete"]) == 1
+    err = capsys.readouterr().err
+    assert "eivät ole saatavilla" in err and "--forget" not in err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
+def test_prune_refuses_when_an_event_folder_cannot_be_listed(
+    setup: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The shots of a folder that can't be listed are unknown: their previews must not count as unused."""
+    event = setup["a"] / "2025" / "2025-06-01-x"
+    event.chmod(0o300)  # no read: the folder is found but can't be listed
+    try:
+        assert main(["cache", "prune", str(setup["b"]), "--previews", str(setup["previews"]), "--delete"]) == 1
+    finally:
+        event.chmod(0o755)
+    captured = capsys.readouterr()
+    assert "ei voi lukea" in captured.err and str(event.resolve()) in captured.err
+    assert "Poistettu" not in captured.out
+    assert all(p.exists() for p in setup["stale"] + setup["used"])
+
+
+def test_used_etags_reports_unreadable_event_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lib = make_library(tmp_path / "lib", ["x.jpg"])
+    ev = (lib / "2025" / "2025-06-01-x").resolve()
+
+    def fail(event_dir: Path) -> list[tuple[str, list[str]]]:
+        raise PermissionError(13, "Permission denied", str(event_dir))
+
+    monkeypatch.setattr(cache, "collect_shots", fail)
+    etags, shots, unreadable = cache.used_etags(cache.Library(root=lib.resolve(), db=None))
+    assert (etags, shots, unreadable) == (set(), 0, [ev])
+
+
 def test_prune_forget_must_be_registered(setup: dict[str, Any], capsys: pytest.CaptureFixture[str]) -> None:
     previews = setup["previews"]
     assert main(["cache", "prune", "--previews", str(previews), "--forget", str(setup["b"])]) == 1

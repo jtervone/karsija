@@ -657,6 +657,11 @@ def cache_prune(args: argparse.Namespace) -> int:
 
     started = time.time()
     preview_dir = (args.previews.expanduser() if args.previews else default_cache_dir()).resolve()
+    named = [p.expanduser().resolve() for p in args.root]
+    for root in named:
+        if not root.is_dir():
+            print(f"Kansiota ei löydy: {root}", file=sys.stderr)
+            return 1
     if not preview_dir.is_dir():
         print(f"Esikatselukansiota {preview_dir} ei ole; ei poistettavaa.")
         return 0
@@ -664,7 +669,6 @@ def cache_prune(args: argparse.Namespace) -> int:
     libraries: dict[Path, cache.Library] = {}
     for lib in cache.registered_libraries(preview_dir):
         libraries[lib.root] = lib
-    named = [p.expanduser().resolve() for p in args.root]
     for root in named:
         if root not in libraries:
             libraries[root] = cache.Library(root=root, db=default_db_path(root))
@@ -702,17 +706,37 @@ def cache_prune(args: argparse.Namespace) -> int:
             "Nämä kirjastot eivät ole saatavilla (kansiota tai sen YYYY/YYYY-MM-DD* -kansioita ei löydy), joten "
             "mitään ei poisteta:\n"
             + "".join(f"  {r}\n" for r in missing)
-            + "Liitä levy tai, jos kirjastoa ei enää ole, anna --forget JUURI.",
+            # a root named on the command line can't be forgotten (and one not registered needs no forgetting)
+            + (
+                "Liitä levy tai, jos kirjastoa ei enää ole, anna --forget JUURI."
+                if any(r not in named for r in missing)
+                else "Tarkista, että annoit kirjaston juuren."
+            ),
+            file=sys.stderr,
+        )
+        return 1
+
+    used: set[str] = set()
+    counts: list[tuple[Path, int]] = []
+    unreadable: list[Path] = []
+    for lib in keep:
+        etags, shots, failed = cache.used_etags(lib)
+        used |= etags
+        counts.append((lib.root, shots))
+        unreadable += failed
+    if unreadable:
+        # their shots would count as gone and their previews as unused
+        print(
+            "Näitä tapahtumakansioita ei voi lukea, joten mitään ei poisteta:\n"
+            + "".join(f"  {ev}\n" for ev in unreadable)
+            + "Anna lukuoikeus kansioihin ja aja prune uudelleen.",
             file=sys.stderr,
         )
         return 1
 
     print(f"Esikatselukansio: {preview_dir}\nKirjastot:")
-    used: set[str] = set()
-    for lib in keep:
-        etags, shots = cache.used_etags(lib)
-        used |= etags
-        print(f"  {lib.root} ({shots} kuvaa)")
+    for root, shots in counts:
+        print(f"  {root} ({shots} kuvaa)")
     for root in sorted(forget):
         print(f"  {root} (unohdetaan)")
 
