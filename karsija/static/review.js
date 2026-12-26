@@ -82,8 +82,9 @@ export function filterGroups(groups, shots, filters) {
 /**
  * What Hyväksy loput would do to the shots of an event (`shots`: Map id -> shot): `keep` and `reject`, the ids of
  * the shots without a decision whose suggestion it accepts; `decided`, shots with a decision, left as they are;
- * `unanalysed`, shots without a decision or a suggestion (they could not be analysed), left undecided; `hidden`, how
- * many of `keep` and `reject` are not among `shown` (a Set of the ids the filters show; null: all are shown).
+ * `unanalysed`, shots without a decision or a suggestion (no automatic verdict: not analysed, or analysis failed),
+ * left undecided; `hidden`, how many of `keep` and `reject` are not among `shown` (a Set of the ids the filters show;
+ * null: all are shown).
  */
 export function acceptSummary(shots, shown = null) {
   const out = { keep: [], reject: [], decided: 0, unanalysed: 0, hidden: 0 };

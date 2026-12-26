@@ -7,8 +7,8 @@ const count = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
 
 /**
  * The confirmation's lines for `summary` (see `acceptSummary`); `filtered`: a filter is on. `{ text, notes, empty }`:
- * `text` what is stored (`Pidetään 12 kuvaa, hylätään 30.`), `notes` what is left alone and whether shots hidden by
- * the filters are included, `empty` when there is nothing to accept.
+ * `text` what is stored (`Pidetään 12 kuvaa, hylätään 30 kuvaa.`), `notes` what is left alone and whether shots
+ * hidden by the filters are included, `empty` when there is nothing to accept.
  */
 export function acceptText(summary, filtered) {
   const { keep, reject, decided, unanalysed, hidden } = summary;
@@ -19,7 +19,7 @@ export function acceptText(summary, filtered) {
       + 'ennallaan.');
   }
   if (unanalysed > 0) {
-    notes.push(`${count(unanalysed, 'kuva', 'kuvaa')}, ${unanalysed === 1 ? 'jota' : 'joita'} ei voitu analysoida, `
+    notes.push(`${count(unanalysed, 'kuva', 'kuvaa')}, ${unanalysed === 1 ? 'jolla' : 'joilla'} ei ole arviota, `
       + `${unanalysed === 1 ? 'jää' : 'jäävät'} ilman päätöstä.`);
   }
   if (filtered && !empty) {

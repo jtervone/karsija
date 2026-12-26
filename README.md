@@ -136,9 +136,10 @@ Ctrl+Z undoes the last decision stored on the server, even one made before the p
 **Hyväksy loput** (in the grid's toolbar) finishes an event in one step: it accepts the suggestion for every shot of
 the event that has no decision yet, singles and groups alike, instead of a Space for each. It first shows how many
 shots it would keep and reject (*Pidetään 12 kuvaa, hylätään 30 kuvaa.*) and stores nothing until confirmed with
-**Hyväksy**. Decisions already made (stars too) stay as they are, and shots that could not be analysed have no
-suggestion and stay undecided; the summary counts both. Shots hidden by the filters are included, like with Space:
-when a filter is on, the summary says how many of the accepted shots it hides. One Ctrl+Z undoes the whole accept.
+**Hyväksy**. Decisions already made (stars too) stay as they are, and shots without an automatic verdict (not
+analysed, or analysis failed) have no suggestion and stay undecided; the summary counts both. Shots hidden by the
+filters are included, like with Space: when a filter is on, the summary says how many of the accepted shots it hides.
+One Ctrl+Z undoes the whole accept.
 It only stores decisions: no library file is touched until the event is applied with Toteuta, which still has to be
 confirmed. While its dialog is open, the review keys do nothing and Esc closes it.
 
@@ -690,12 +691,13 @@ the sidecars that could not be read and why (`""` when none).
   without `user_verdict` also sets it to `keep` (one batch, undone as one). A shot with 1-5 stars always has a
   decision: a change that would leave it with stars but no `user_verdict` is refused with `422`.
 - `POST /api/groups/{event_id}/{group_id}/accept` applies the suggested keep/reject to the shots of the group that
-  have no decision yet. Shots already decided, and shots that could not be analysed, are left alone.
+  have no decision yet. Shots already decided, and shots without an automatic verdict (not analysed, or analysis
+  failed), are left alone.
 - `POST /api/events/{id}/accept`, optionally with `{"ids": [shot ids]}`, applies the suggested keep/reject to the
   shots of the event that have no decision yet (Hyväksy loput), as one batch; with `ids`, only to those of them (the
   UI sends the shots its summary counted, so a shot decided meanwhile is left alone). Shots already decided, and
-  shots that could not be analysed, are left alone; nothing in the library is touched. Returns `batch` (null when
-  nothing was left to decide) and the changed `shots`. `404` for an unknown event.
+  shots without an automatic verdict (not analysed, or analysis failed), are left alone; nothing in the library is
+  touched. Returns `batch` (null when nothing was left to decide) and the changed `shots`. `404` for an unknown event.
 - `POST /api/decisions/undo` undoes the latest decision (a group or event accept counts as one); call it again to
   go further back
 
