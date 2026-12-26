@@ -59,6 +59,8 @@ karsija scan ~/Kuvat                             # batch analysis and HTML repor
 karsija scan ~/Kuvat --only 2025-06 --report ~/karsinta
 karsija scan --help                              # all options and thresholds
 
+karsija faces ~/Kuvat --only 2025-06             # try face-aware judging, see below
+
 karsija cache prune                              # cache size and what a prune would remove
 karsija cache prune --delete                     # remove the previews no current shot uses
 ```
@@ -321,6 +323,32 @@ version changes it). Esc or × closes the panel; a change not yet applied stays 
 The server's thresholds are its own; `scan` takes the same five as flags (`--abs-blur`, `--rel-blur`, `--gap`,
 `--hamming`, `--sim-keep`), which do not apply to the server.
 
+## Faces
+
+Tile sharpness alone can prefer a portrait with a sharp background and a soft face. With a face model installed,
+the analysis also looks for faces with OpenCV's YuNet detector (`cv2.FaceDetectorYN`), offline, on a copy of the
+image scaled to 960 px on its long edge. Faces under 24 px there, and faces under a quarter of the largest face's
+area (people far behind), are left out; a shot's *face sharpness* is the mean sharpness of the rest, each measured
+over its box like a tile.
+
+In a group where **every** shot has a face, the best is the one with the sharpest faces, among the shots that are
+not blurry; `sim_keep` and the *% of the best* in the reasons then compare face sharpness too. Blurry is still
+judged by the whole frame (the thresholds above are calibrated on it), and a group where the detector missed the
+face in even one shot is judged by the frame, as are single shots and events without faces: exactly as without a
+model. When the faces picked another best than the frame would have, the grid's and Vertailu's cards show ☺ before
+the verdict, the best's reason ends *kasvot ratkaisivat* and the others' reasons say *ryhmän parhaan kasvot ovat
+terävämmät*; the loupe's **Kasvot** row shows the number of faces, their sharpness and whether they decided.
+
+The model is not bundled yet: put `face_detection_yunet_2023mar.onnx` in `karsija/models/` (see its
+[README](karsija/models/README.md); MIT licence, about 230 kB) or point `$KARSIJA_FACE_MODEL` at it. Without it no
+faces are looked for. Once it is there, shots analysed without it are analysed again on the next **Analysoi** (or
+`scan`), so their faces get looked for.
+
+`karsija faces ROOT [--only TEXT]` is the prototype check for real photos: it analyses the events one shot at a
+time, judges them with the default thresholds by the faces and as without them, and prints how many groups the
+faces ranked, the groups whose best changed (file names, to look at in the loupe whether for the better) and the
+analysis and face detection time per shot. It writes nothing.
+
 ## Where data lives
 
 | What | Where |
@@ -334,7 +362,7 @@ The server's thresholds are its own; `scan` takes the same five as flags (`--abs
 
 `<hash>` is the first 16 hex digits of the SHA-256 of the resolved library root, so every library gets its own
 database. It is separate from the `scan` command's `karsija.sqlite`, so the server's first analysis repeats the work
-even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 3), after which an
+even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 5), after which an
 older karsija can no longer open it. Events analysed before schema 3 count as analysed, at the end of the last
 finished analysis job that covered them (with no time shown when there is none). Shots whose files have disappeared
 are left out of the event; if they come back, their decisions are still there.
@@ -374,13 +402,15 @@ writes a report. It does not use the server's database, thresholds or decisions:
 Everything goes into the `--report` folder (default `./karsintaraportti`):
 
 - `index.html`: the review report, grouped by event and similar-shot group
-- `tulokset.csv`: one row per shot (folder, file, verdict, group, sharpness, clipping, time, reason)
+- `tulokset.csv`: one row per shot (folder, file, verdict, group, sharpness, clipping, time, faces, face
+  sharpness, whether faces ranked its group, reason)
 - `thumbs/`: report thumbnails
 - `karsija.sqlite`: the state database. It caches analyses, so a shot is analysed again only
-  when one of its files changes (path, size or modification time). It also stores the EXIF
+  when one of its files changes (path, size or modification time), or once a face model is installed if it was
+  analysed without one (see [Faces](#faces)). It also stores the EXIF
   capture data of every shot (time, exposure, aperture, ISO, focal length, camera, lens).
   Shots cached by an older version get their EXIF read on the next run without being analysed again.
-  The first run with this version upgrades the database (schema 3); older versions of karsija can
+  The first run with this version upgrades the database (schema 5); older versions of karsija can
   no longer open it after that.
 
 Optional actions, both on the automatic verdicts (nothing is deleted here either):
@@ -417,7 +447,8 @@ covered the event finished, in Unix seconds: `null` if none has, `0` if one has 
 analysed before schema 3). Only a job that finishes sets it; a failed one leaves the old value.
 
 Progress is pushed over server-sent events (`/api/events/stream`) and can be polled at `/api/jobs/{id}`. A shot
-is analysed only once as long as its files do not change. An analysis that is still running when the server stops
+is analysed only once as long as its files do not change (or, once a face model is installed, once more if it
+was analysed without one; see [Faces](#faces)). An analysis that is still running when the server stops
 shows as failed after a restart; start it again. Asking for an analysis while one with the same scope is still
 queued or running returns that job (200) instead of starting another.
 
