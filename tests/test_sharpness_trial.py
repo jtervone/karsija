@@ -40,7 +40,7 @@ def test_judge_event_records_changes() -> None:
     assert (trial.blurry_old, trial.blurry_new) == ([0, 0], [1, 0])
     text = sharpness_trial.report(trial)
     assert "Epäteräviä ennen 0, nyt 1 (alle ISO 1600: 0 → 1, ISO 1600 tai yli: 0 → 0)" in text
-    assert "  2025/2025-06-01-test/c.jpg (ISO 100): similar → blurry, terävyys 90.0 → 60.0" in text
+    assert "  2025/2025-06-01-test/c.jpg (ISO 100): Samankaltainen → Epäterävä, terävyys 90.0 → 60.0" in text
     assert "Ryhmän paras vaihtui 1 ryhmässä 1:sta" in text
     assert "  2025/2025-06-01-test: b.jpg → a.jpg (ISO 100)" in text
     assert "Analyysiaika kuvaa kohden ennen (1024 px): –" in text

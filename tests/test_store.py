@@ -78,16 +78,23 @@ def test_older_analyses_are_misses(tmp_path: Path, old: str) -> None:
 
 
 def test_upgrade_to_7_carries_shares_over(tmp_path: Path) -> None:
-    """Stored rel_blur and sim_keep become the shares of the new measure; abs_blur and the rest stay."""
+    """Stored rel_blur and sim_keep become the shares of the new measure; abs_blur and the rest stay. Events become
+    not analysed."""
     path = tmp_path / "karsija.sqlite"
     store = Store(path)
     store.set_settings({"abs_blur": 12.5, "rel_blur": 0.302, "sim_keep": 0.909, "gap": 5.0})
+    event = store.event_id("2025/2025-06-01-x")
+    store.put(event, Shot(key="/lib/a.jpg", files=["/lib/a.jpg"], sharp=50.0), "v5|a")
+    store.mark_analysed([event], 1000.0)
     store.commit()
     store.db.execute("PRAGMA user_version = 6")
     store.close()
 
     store = Store(path)
     assert store.get_settings() == {"abs_blur": 12.5, "rel_blur": 0.067, "sim_keep": 0.722, "gap": 5.0}
+    # old scores: the event is not analysed until it is analysed again, so a rejudge leaves it alone; its shots stay
+    assert store.analysed_events() == []
+    assert [s.sharp for s in store.event_shots(event)] == [50.0]
     assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
     store.close()
     assert Store(path).get_settings()["rel_blur"] == 0.067  # once only
@@ -227,6 +234,13 @@ def test_upgrade_from_schema_1(tmp_path: Path) -> None:
     assert store.db.execute("SELECT analysed_at FROM events").fetchall() == [(None,)]
 
 
+@pytest.fixture
+def keep_analysed_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave out the schema 7 step, which marks every event as not analysed, to see what the schema 3 step set."""
+    monkeypatch.setattr(Store, "_upgrade_to_7", lambda self: None)
+
+
+@pytest.mark.usefixtures("keep_analysed_at")
 def test_upgrade_from_schema_1_without_jobs(tmp_path: Path) -> None:
     """A judged event of a schema-1 database without a jobs table counts as analysed, time unknown."""
     path = tmp_path / "karsija.sqlite"
@@ -238,6 +252,20 @@ def test_upgrade_from_schema_1_without_jobs(tmp_path: Path) -> None:
     db.commit()
     db.close()
     assert Store(path).db.execute("SELECT analysed_at FROM events").fetchall() == [(0,)]
+
+
+def test_upgrade_from_schema_2_ends_not_analysed(tmp_path: Path) -> None:
+    """All the way to schema 7, an event judged before is not analysed: its scores are of the old measure."""
+    path = tmp_path / "karsija.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(without_analysed_at(SCHEMA) + "PRAGMA user_version = 2;")
+    db.execute("INSERT INTO events (rel_path, year, name) VALUES ('2025/2025-06-01-judged', 2025, '2025-06-01-judged')")
+    db.execute("INSERT INTO shots (event_id, key, files, sig, auto_verdict) VALUES (1, '/a.jpg', '[]', 's', 'best')")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.analysed_events() == []
+    assert store.db.execute("SELECT auto_verdict FROM shots").fetchall() == [("best",)]
 
 
 def test_upgrade_to_schema_4_keeps_starred_shots(tmp_path: Path) -> None:
@@ -270,6 +298,7 @@ def test_upgrade_to_schema_4_keeps_starred_shots(tmp_path: Path) -> None:
     ).fetchall() == [(None, None, "keep", 4), ("keep", 3, None, 0)]
 
 
+@pytest.mark.usefixtures("keep_analysed_at")
 def test_upgrade_from_schema_2(tmp_path: Path) -> None:
     path = tmp_path / "karsija.sqlite"
     db = sqlite3.connect(path)

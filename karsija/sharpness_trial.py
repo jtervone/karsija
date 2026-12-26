@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from karsija.analysis import DEFAULT_SETTINGS, Shot, analyse_file, group_and_judge
+from karsija.analysis import DEFAULT_SETTINGS, VERDICT_FI, Shot, analyse_file, group_and_judge
 from karsija.library import collect_shots
 
 LEGACY_SETTINGS = {**DEFAULT_SETTINGS, "rel_blur": 0.25}  # the defaults of the old measure
@@ -86,6 +86,11 @@ def run(root: Path, events: list[Path], progress: Callable[[int, int], None] | N
     todo = [(ev, primary, files) for ev in events for primary, files in collect_shots(ev)]
     results: dict[Path, tuple[list[Shot], list[Shot]]] = {ev: ([], []) for ev in events}
     for i, (ev, primary, files) in enumerate(todo, 1):
+        for f in files:  # read once untimed, so neither measure pays for a cold disk
+            try:
+                Path(f).read_bytes()
+            except OSError:
+                pass
         t0 = time.perf_counter()
         old = analyse_file(primary, files, legacy=True)
         t1 = time.perf_counter()
@@ -127,7 +132,8 @@ def report(trial: Trial) -> str:
     ]
     for c in trial.verdicts:
         sharp = f"terävyys {c.old_sharp:.1f} → {c.new_sharp:.1f}"
-        lines.append(f"  {c.event}/{c.name} ({iso_text(c.iso)}): {c.old} → {c.new}, {sharp}")
+        old, new = VERDICT_FI.get(c.old, c.old), VERDICT_FI.get(c.new, c.new)
+        lines.append(f"  {c.event}/{c.name} ({iso_text(c.iso)}): {old} → {new}, {sharp}")
     lines.append(f"Ryhmän paras vaihtui {len(trial.bests)} ryhmässä {trial.groups}:sta")
     for c in trial.bests:
         lines.append(f"  {c.event}: {c.old} → {c.new} ({iso_text(c.iso)})")

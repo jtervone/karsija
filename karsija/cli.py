@@ -23,7 +23,7 @@ import cv2
 
 from karsija import cache, face_trial, faces, sharpness_trial
 from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError, move_rejects, xmp_set, xmp_values
-from karsija.analysis import DEFAULT_SETTINGS, Shot, analyse_file, group_shots, judge
+from karsija.analysis import DEFAULT_SETTINGS, VERDICT_FI, Shot, analyse_file, group_shots, judge
 from karsija.library import collect_shots, find_event_dirs, load_image, source_file
 from karsija.previews import default_cache_dir
 from karsija.store import Store, default_db_path, stored_root
@@ -45,9 +45,6 @@ def make_thumb(shot: Shot, out_dir: Path) -> str:
         except Exception:
             return ""
     return f"thumbs/{name}"
-
-
-VERDICT_FI = {"best": "Paras", "keep": "Pidä", "similar": "Samankaltainen", "blurry": "Epäterävä", "error": "Virhe"}
 
 
 def write_report(report_dir: Path, results: dict[Path, list[Shot]], root: Path, workers: int) -> Path:
@@ -247,7 +244,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--sim-keep",
         type=float,
         default=0.0,
-        help="pidä ryhmän jäsen myös, jos terävyys ≥ tämä × paras (esim. 0.95). Oletus: vain paras pidetään",
+        help="pidä ryhmän jäsen myös, jos terävyys ≥ tämä × paras (esim. 0.85). Oletus: vain paras pidetään",
     )
     sc.add_argument(
         "--write-xmp",

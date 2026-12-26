@@ -364,8 +364,16 @@ class Store:
         """Schema 7 comes with sharpness measured at a higher resolution (cache version 6), which tells slight blur
         apart better, so the scores of a group or event spread further. A stored ``rel_blur`` or ``sim_keep`` is
         carried over to the share of the new measure that cuts at about the same blur (``convert_share``);
-        ``abs_blur`` means about the same as before and stays."""
-        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'").fetchone():
+        ``abs_blur`` means about the same as before and stays.
+
+        Every event becomes not analysed (``analysed_at`` NULL): its stored scores are of the old measure, so
+        Kirjasto offers **Analysoi** and a change of thresholds does not judge them again (``analysed_events``)
+        until they are analysed again. Shots, decisions and stored verdicts stay."""
+        has = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "events" in has:
+            self.db.execute("UPDATE events SET analysed_at = NULL")
+        if "settings" not in has:
+            self.db.commit()
             return
         rows = self.db.execute("SELECT key, value FROM settings WHERE key IN ('rel_blur', 'sim_keep')").fetchall()
         self.db.executemany(
@@ -583,7 +591,8 @@ class Store:
     def import_legacy_cache(self, path: Path, root: Path) -> int:
         """Copy analyses from the old ``cache.sqlite`` of karsija.py. Returns the number of shots imported.
 
-        Its signatures use the same format, so the imported rows are cache hits as long as the files are unchanged.
+        Its signatures carry an older cache version (``v4``), so the imported shots are analysed again on the next
+        run all the same.
         Rows outside ``root`` or outside a ``YYYY/YYYY-MM-DD...`` event folder are skipped.
         """
         names = {f.name for f in fields(Shot)}

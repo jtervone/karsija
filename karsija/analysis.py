@@ -27,6 +27,8 @@ DEFAULT_SETTINGS: dict[str, float] = {
     "sim_keep": 0.0,  # keep a group member whose sharpness >= this x the best (0 = only the best)
 }
 
+VERDICT_FI = {"best": "Paras", "keep": "Pidä", "similar": "Samankaltainen", "blurry": "Epäterävä", "error": "Virhe"}
+
 # Share of a sharp shot's sharpness kept by a blurred copy, measured at 1024 px without noise handling (before
 # schema 7) and at SHARP_EDGE with it (now), on synthetic 6000 px scenes blurred by Gaussians of sigma 0.4-8 px.
 # ``convert_share`` carries a stored ``rel_blur`` or ``sim_keep`` over to the new measure along it.

@@ -372,8 +372,9 @@ thresholds are carried over once, when the database is upgraded to schema 7:
   event you know (see above), the same way as when calibrating for the first time.
 - `gap` and `hamming` stay: grouping is measured as before.
 
-Until an event has been analysed again, its stored verdicts are the old ones; **Käytä** in Asetukset would judge
-its old scores with the new thresholds, so analyse first.
+The upgrade also marks every event as not analysed: Kirjasto shows it as **Ei analysoitu** (with the number of shots
+kept from the earlier analysis) and offers **Analysoi**. Its stored verdicts stay as they were until then, and a
+change of thresholds (**Käytä**) does not judge its old scores again.
 
 `karsija sharpness ROOT [--only TEXT]` compares the two measures on real photos: it analyses the events one shot at
 a time with both, judges each event with each measure's default thresholds (`rel_blur` 0.25 before, 0.05 now), and
