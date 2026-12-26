@@ -21,9 +21,9 @@ from pathlib import Path
 
 import cv2
 
-from karsija import cache, face_trial, faces
+from karsija import cache, face_trial, faces, sharpness_trial
 from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError, xmp_set, xmp_values
-from karsija.analysis import Shot, analyse_file, group_shots, judge
+from karsija.analysis import DEFAULT_SETTINGS, VERDICT_FI, Shot, analyse_file, group_shots, judge
 from karsija.library import collect_shots, find_event_dirs, load_image, source_file
 from karsija.previews import default_cache_dir
 from karsija.store import Store, default_db_path, stored_root
@@ -45,9 +45,6 @@ def make_thumb(shot: Shot, out_dir: Path) -> str:
         except Exception:
             return ""
     return f"thumbs/{name}"
-
-
-VERDICT_FI = {"best": "Paras", "keep": "Pidä", "similar": "Samankaltainen", "blurry": "Epäterävä", "error": "Virhe"}
 
 
 def write_report(report_dir: Path, results: dict[Path, list[Shot]], root: Path, workers: int) -> Path:
@@ -242,12 +239,17 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--gap", type=float, default=3.0, help="max sekunnit peräkkäisten kuvien välillä samassa ryhmässä")
     sc.add_argument("--hamming", type=int, default=40, help="max dHash-ero (0-256) samankaltaisille")
     sc.add_argument("--abs-blur", type=float, default=10.0, help="tätä pienempi terävyys = epäterävä")
-    sc.add_argument("--rel-blur", type=float, default=0.25, help="alle tämä osuus kansion mediaanista = epäterävä")
+    sc.add_argument(
+        "--rel-blur",
+        type=float,
+        default=DEFAULT_SETTINGS["rel_blur"],
+        help="alle tämä osuus kansion mediaanista = epäterävä",
+    )
     sc.add_argument(
         "--sim-keep",
         type=float,
         default=0.0,
-        help="pidä ryhmän jäsen myös, jos terävyys ≥ tämä × paras (esim. 0.95). Oletus: vain paras pidetään",
+        help="pidä ryhmän jäsen myös, jos terävyys ≥ tämä × paras (esim. 0.85). Oletus: vain paras pidetään",
     )
     sc.add_argument(
         "--write-xmp",
@@ -329,6 +331,17 @@ def build_parser() -> argparse.ArgumentParser:
     fc.add_argument("--only", default="", help="käsittele vain kansiot joiden polku sisältää tämän")
     fc.set_defaults(func=faces_trial)
 
+    sh = sub.add_parser(
+        "sharpness",
+        help="vertaa terävyyden mittausta entiseen",
+        description="Analysoi kuvat sekä entisellä (1024 px) että nykyisellä terävyyden mittauksella ja kerro, "
+        "minkä kuvien epäterävyys ja minkä ryhmien paras vaihtuivat ja kauanko analyysi kestää kuvaa kohden. "
+        "Mitään ei kirjoiteta.",
+    )
+    sh.add_argument("root", type=Path, help="kuvakirjaston juuri (sisältää YYYY-kansiot)")
+    sh.add_argument("--only", default="", help="käsittele vain kansiot joiden polku sisältää tämän")
+    sh.set_defaults(func=sharpness_compare)
+
     ca = sub.add_parser("cache", help="esikatselukuvien välimuisti", description="Esikatselukuvien välimuisti.")
     ca_sub = ca.add_subparsers(dest="cache_command", required=True)
     pr = ca_sub.add_parser(
@@ -369,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         argv
         and not argv[0].startswith("-")
-        and argv[0] not in ("scan", "serve", "faces", "cache", "relocate")
+        and argv[0] not in ("scan", "serve", "faces", "sharpness", "cache", "relocate")
         and Path(argv[0]).expanduser().is_dir()
     ):
         # the old script took the library root as its first argument
@@ -396,6 +409,20 @@ def faces_trial(args: argparse.Namespace) -> int:
         print(f"\r  {i}/{n}", end="" if i < n else "\n", flush=True)
 
     print(face_trial.report(face_trial.run(root, events, progress)))
+    return 0
+
+
+def sharpness_compare(args: argparse.Namespace) -> int:
+    root = args.root.expanduser().resolve()
+    events = [e for e in find_event_dirs(root) if args.only in str(e.relative_to(root))] if root.is_dir() else []
+    if not events:
+        print("Ei YYYY/YYYY-MM-DD* -kansioita.", file=sys.stderr)
+        return 1
+
+    def progress(i: int, n: int) -> None:
+        print(f"\r  {i}/{n}", end="" if i < n else "\n", flush=True)
+
+    print(sharpness_trial.report(sharpness_trial.run(root, events, progress)))
     return 0
 
 
