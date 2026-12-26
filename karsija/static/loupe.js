@@ -211,6 +211,18 @@ export function sharpText(shot, best) {
   return `${sharp} · ${Math.round((shot.sharp / best) * 100)} % ryhmän terävimmästä`;
 }
 
+/**
+ * The faces found in `shot` and their part in its verdict: `2 · terävyys 87 · ratkaisivat ryhmän parhaan`. Null when
+ * none were found (or looked for: without a face model `faces` is -1).
+ */
+export function faceText(shot) {
+  if (shot.error || !(shot.faces > 0)) return null;
+  const text = `${shot.faces} · terävyys ${fmt(Math.round(shot.face_sharp))}`;
+  if (shot.face_rank === 'decided') return `${text} · ratkaisivat ryhmän parhaan`;
+  if (shot.face_rank === 'agreed') return `${text} · kasvojen mukaan sama ryhmän paras`;
+  return text;
+}
+
 /** The shot's metadata. `best`: sharpness of its group's sharpest shot, when the group has more than one. */
 function Meta({ shot, best, position, exif, exifError }) {
   const auto = shot.auto_verdict;
@@ -234,6 +246,7 @@ function Meta({ shot, best, position, exif, exifError }) {
         ${shot.reason && html`<div class="reason">${shot.reason}</div>`}</dd>
       ${shot.error && html`<${Row} label="Virhe" value=${shot.error} />`}
       <${Row} label="Terävyys" value=${sharp} />
+      <${Row} label="Kasvot" value=${faceText(shot)} title="löydetyt kasvot ja niiden terävyys" />
       ${!shot.error && html`
         <${Row} label="Puhki palaneet" value=${fmtShare(shot.clip_hi)} title="ylivalottuneiden pikselien osuus" />
         <${Row} label="Tukkoiset varjot" value=${fmtShare(shot.clip_lo)} title="täysin mustien pikselien osuus" />`}

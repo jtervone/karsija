@@ -42,13 +42,14 @@ from dataclasses import fields
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from karsija import faces
 from karsija.actions import REJECT_DIR
 from karsija.analysis import DEFAULT_SETTINGS, Shot
 from karsija.library import EVENT_DIR_RE, JPEG_EXT, read_exif
 
 CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -76,6 +77,9 @@ CREATE TABLE IF NOT EXISTS shots (
     group_id     INTEGER,
     auto_verdict TEXT,
     reason       TEXT,
+    faces        INTEGER NOT NULL DEFAULT -1,   -- main faces found, -1 = not looked for (no face model)
+    face_sharp   REAL NOT NULL DEFAULT 0,       -- their mean sharpness
+    face_rank    TEXT NOT NULL DEFAULT '',      -- group ranked by faces: 'agreed' or 'decided' (see analysis.judge)
     user_verdict TEXT CHECK (user_verdict IN ('keep', 'reject')),
     rating       INTEGER CHECK (rating BETWEEN 0 AND 5),
     decided_at   REAL,
@@ -139,7 +143,7 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 """
 
-_METRICS = ("taken", "sharp", "sharp_global", "clip_hi", "clip_lo", "dhash", "hist", "error")
+_METRICS = ("taken", "sharp", "sharp_global", "clip_hi", "clip_lo", "dhash", "hist", "error", "faces", "face_sharp")
 _JSON = {"hist", "exif"}
 UNSET: Any = object()  # decide(): leave the field as it is
 
@@ -156,7 +160,7 @@ def default_db_path(root: Path) -> Path:
 
 def stored_root(path: Path) -> str | None:
     """The library root a database was last opened with, read without changing it: ``meta.root``, or in a database
-    from before schema 5 the part of a shot's key before its event folder. None if it does not tell."""
+    from before schema 6 the part of a shot's key before its event folder. None if it does not tell."""
     try:
         db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     except sqlite3.Error:
@@ -242,6 +246,8 @@ class Store:
             self._upgrade_to_4()
         if version in (1, 2, 3, 4):
             self._upgrade_to_5()
+        if version in (1, 2, 3, 4, 5):
+            self._upgrade_to_6()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -255,13 +261,14 @@ class Store:
         """Schema 2 allows ``state = 'missing'``. SQLite cannot change a CHECK constraint, so the table is rebuilt."""
         start = SCHEMA.index("CREATE TABLE IF NOT EXISTS shots")
         create = SCHEMA[start : SCHEMA.index("CREATE INDEX IF NOT EXISTS shots_event")]
+        cols = ", ".join(r[1] for r in self.db.execute("PRAGMA table_info(shots)"))  # later schemas add columns
         self.db.commit()
         self.db.execute("PRAGMA foreign_keys = OFF")
         self.db.executescript(f"""
             BEGIN;
             ALTER TABLE shots RENAME TO shots_v1;
             {create}
-            INSERT INTO shots SELECT * FROM shots_v1;
+            INSERT INTO shots ({cols}) SELECT {cols} FROM shots_v1;
             DROP TABLE shots_v1;
             COMMIT;""")
         self.db.execute("PRAGMA foreign_keys = ON")
@@ -299,7 +306,20 @@ class Store:
         self.db.commit()
 
     def _upgrade_to_5(self) -> None:
-        """Schema 5 stores paths relative to the library root. The root they were stored under is the part of a
+        """Schema 5 keeps the faces found in a shot and whether they ranked its group. Shots analysed before have
+        ``faces`` -1 (not looked for); with a face model they are analysed again (see ``get``)."""
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(shots)")}
+        for col, decl in (
+            ("faces", "INTEGER NOT NULL DEFAULT -1"),
+            ("face_sharp", "REAL NOT NULL DEFAULT 0"),
+            ("face_rank", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE shots ADD COLUMN {col} {decl}")
+        self.db.commit()
+
+    def _upgrade_to_6(self) -> None:
+        """Schema 6 stores paths relative to the library root. The root they were stored under is the part of a
         shot's key before its event folder (the most common one, should they differ); paths under it lose it, any
         others stay as they are. That root becomes ``meta.root``."""
         has = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -459,7 +479,8 @@ class Store:
     def get(self, key: str, sig: str) -> Shot | None:
         """Return the cached analysis of a shot if its files have not changed.
 
-        Rows stored before EXIF metadata was kept get it read from the file here (header only, no analysis).
+        Rows stored before EXIF metadata was kept get it read from the file here (header only, no analysis). A row
+        analysed without a face model is a miss while there is one, so its faces get looked for.
         """
         row = self.db.execute(
             f"SELECT {', '.join(_METRICS)}, exif, files FROM shots WHERE key = ? AND sig = ? AND error = ''",
@@ -468,6 +489,8 @@ class Store:
         if row is None:
             return None
         shot = self._shot(self.to_rel(key), row)
+        if shot.faces < 0 and faces.available():
+            return None
         if row[-2] is None:
             shot.exif = read_exif(shot.key, shot.files)
             self.db.execute("UPDATE shots SET exif = ? WHERE key = ?", (json.dumps(shot.exif), self.to_rel(key)))
@@ -516,7 +539,8 @@ class Store:
             "SELECT key, state FROM shots WHERE event_id = ? AND state IN ('present', 'missing')", (event_id,)
         ).fetchall()
         self.db.executemany(
-            "UPDATE shots SET state = 'missing', group_id = NULL, auto_verdict = NULL, reason = NULL WHERE key = ?",
+            "UPDATE shots SET state = 'missing', group_id = NULL, auto_verdict = NULL, reason = NULL, face_rank = '' "
+            "WHERE key = ?",
             [(k,) for k, st in rows if st == "present" and k not in on_disk],
         )
         self.db.executemany(
@@ -527,8 +551,8 @@ class Store:
     def save_verdicts(self, shots: list[Shot]) -> None:
         """Store group and automatic verdict of judged shots. Shots in no group (errors) get ``group_id`` NULL."""
         self.db.executemany(
-            "UPDATE shots SET group_id = ?, auto_verdict = ?, reason = ? WHERE key = ?",
-            [(s.group if s.group >= 0 else None, s.verdict, s.reason, self.to_rel(s.key)) for s in shots],
+            "UPDATE shots SET group_id = ?, auto_verdict = ?, reason = ?, face_rank = ? WHERE key = ?",
+            [(s.group if s.group >= 0 else None, s.verdict, s.reason, s.face_rank, self.to_rel(s.key)) for s in shots],
         )
 
     def analysed_events(self) -> list[int]:

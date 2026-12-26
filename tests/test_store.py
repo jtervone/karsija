@@ -369,13 +369,13 @@ def test_settings_cleared_back_to_default(tmp_path: Path) -> None:
     assert store.settings() == {**DEFAULT_SETTINGS, "hamming": 20}
 
 
-def test_upgrade_to_5_stores_paths_relative_to_the_root(tmp_path: Path) -> None:
-    """A schema 4 database has absolute paths: after the upgrade they are relative, so the moved library is found."""
+def test_upgrade_to_6_stores_paths_relative_to_the_root(tmp_path: Path) -> None:
+    """A schema 5 database has absolute paths: after the upgrade they are relative, so the moved library is found."""
     old = tmp_path / "old"
     event = old / "2025" / "2025-06-01-x"
     event.mkdir(parents=True)
     path = tmp_path / "karsija.sqlite"
-    store = Store(path)  # without a root, paths are stored as they are given: absolute, as schema 4 had them
+    store = Store(path)  # without a root, paths are stored as they are given: absolute, as schema 5 had them
     event_id = store.event_id("2025/2025-06-01-x")
     shot = make_shot(event / "a.jpg")
     store.put(event_id, shot, Store.signature(shot.files))
@@ -392,7 +392,7 @@ def test_upgrade_to_5_stores_paths_relative_to_the_root(tmp_path: Path) -> None:
     )
     store.set_settings({"gap": 1.5})
     store.db.execute("DROP TABLE meta")
-    store.db.execute("PRAGMA user_version = 4")
+    store.db.execute("PRAGMA user_version = 5")
     store.commit()
     store.close()
 

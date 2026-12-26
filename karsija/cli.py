@@ -1,4 +1,4 @@
-"""Command line interface: `karsija scan ROOT`, `karsija serve ROOT`."""
+"""Command line interface: `karsija scan ROOT`, `karsija serve ROOT`, `karsija faces ROOT`."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from pathlib import Path
 
 import cv2
 
+from karsija import face_trial, faces
 from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError, move_rejects, xmp_set, xmp_values
 from karsija.analysis import Shot, analyse_file, group_shots, judge
 from karsija.library import collect_shots, find_event_dirs, load_image, source_file
@@ -136,6 +137,9 @@ def write_csv(report_dir: Path, results: dict[Path, list[Shot]]) -> Path:
                 "puhki_%",
                 "musta_%",
                 "aika",
+                "kasvot",
+                "kasvojen_terävyys",
+                "kasvot_järjestivät",
                 "syy",
             ]
         )
@@ -152,6 +156,9 @@ def write_csv(report_dir: Path, results: dict[Path, list[Shot]]) -> Path:
                         f"{s.clip_hi * 100:.2f}",
                         f"{s.clip_lo * 100:.2f}",
                         datetime.fromtimestamp(s.taken).isoformat(timespec="seconds") if s.taken else "",
+                        s.faces if s.faces >= 0 else "",
+                        f"{s.face_sharp:.1f}" if s.faces > 0 else "",
+                        s.face_rank,
                         s.reason,
                     ]
                 )
@@ -293,6 +300,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     rl.add_argument("new", type=Path, metavar="UUSI", help="kirjaston juuri nyt")
     rl.set_defaults(func=relocate)
+
+    fc = sub.add_parser(
+        "faces",
+        help="kokeile kasvojen terävyyttä parhaan valinnassa",
+        description="Analysoi kuvat kasvojentunnistuksen kanssa ja kerro, kuinka usein kasvot vaihtavat ryhmän "
+        "parhaan ja kauanko analyysi kestää kuvaa kohden. Mitään ei kirjoiteta.",
+        epilog=f"Kasvomalli luetaan tiedostosta {faces.MODEL_PATH} tai muuttujan {faces.MODEL_ENV} polusta.",
+    )
+    fc.add_argument("root", type=Path, help="kuvakirjaston juuri (sisältää YYYY-kansiot)")
+    fc.add_argument("--only", default="", help="käsittele vain kansiot joiden polku sisältää tämän")
+    fc.set_defaults(func=faces_trial)
     return ap
 
 
@@ -301,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         argv
         and not argv[0].startswith("-")
-        and argv[0] not in ("scan", "serve", "relocate")
+        and argv[0] not in ("scan", "serve", "faces", "relocate")
         and Path(argv[0]).expanduser().is_dir()
     ):
         # the old script took the library root as its first argument
@@ -309,6 +327,26 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     args = build_parser().parse_args(argv)
     return int(args.func(args))
+
+
+def faces_trial(args: argparse.Namespace) -> int:
+    problem = faces.problem()
+    if problem:
+        print(
+            problem if os.environ.get(faces.MODEL_ENV) else f"{problem} (tai aseta {faces.MODEL_ENV})", file=sys.stderr
+        )
+        return 1
+    root = args.root.expanduser().resolve()
+    events = [e for e in find_event_dirs(root) if args.only in str(e.relative_to(root))] if root.is_dir() else []
+    if not events:
+        print("Ei YYYY/YYYY-MM-DD* -kansioita.", file=sys.stderr)
+        return 1
+
+    def progress(i: int, n: int) -> None:
+        print(f"\r  {i}/{n}", end="" if i < n else "\n", flush=True)
+
+    print(face_trial.report(face_trial.run(root, events, progress)))
+    return 0
 
 
 def write_xmp(shot: Shot, overwrite: bool = False) -> str:

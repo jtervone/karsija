@@ -21,6 +21,9 @@ W, H = 800, 600  # below ANALYSIS_EDGE, so images are analysed at full size
 T0 = datetime(2025, 6, 1, 12, 0, 0)
 EVENT = Path("2025") / "2025-06-01-test"
 
+# no face model, even if one is installed in the checkout: tests that need faces fake the detector (test_faces.py)
+os.environ["KARSIJA_FACE_MODEL"] = str(Path(__file__).parent / "no-face-model.onnx")
+
 
 def texture(seed: int, w: int = W, h: int = H) -> np.ndarray:
     """Grey image with large shapes (stable dHash) and crisp 4 px blocks (high-frequency detail)."""
