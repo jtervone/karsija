@@ -91,8 +91,10 @@ The counts are those of the last analysis. Kirjasto also compares each analysed 
 stored for it and marks the event when they differ, for example **12 uutta kuvaa, 1 kuva puuttuu**: new shots (not
 analysed yet, or back after being missing), changed ones (a file added to the shot, removed or modified since: its
 size or modification time differs) and missing ones. Shots moved to the event's `_karsitut/` folder, by Toteuta or
-by hand, do not count as missing. Such an event's **Analysoi uudelleen** is highlighted and it is not shown as
-*valmis*, as its new shots are not reviewed. The check lists each folder and its `_karsitut/` once and reads each
+by hand, do not count as missing; one moved back into the event folder by hand counts as new until the event is
+analysed again. Such an event's **Analysoi uudelleen** is highlighted, its *Tarkastamatta* shows 0 instead of
+*valmis* (as it does for a moment while the check is still running), and the summary line says how many analysed
+events have changed. The check lists each folder and its `_karsitut/` once and reads each
 file's size and time (no file is opened), several folders at a time; the list is shown without waiting for it, so a
 large library or a network drive only delays the marks. A library of 200 events and 100 000 shots (150 000 files)
 on a local SSD takes about 0.9 seconds; on a network drive it depends on how fast the drive answers. The page checks

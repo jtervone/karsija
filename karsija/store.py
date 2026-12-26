@@ -578,10 +578,12 @@ class Store:
 
     def mark_missing(self, event_id: int, on_disk: set[str]) -> None:
         """After scanning an event folder: shots not found are ``missing`` and lose their group and suggestion,
-        missing shots that are back are ``present`` again. Moved shots are left alone."""
+        missing shots that are back are ``present`` again, and so are moved shots put back into the folder by hand (an
+        unchanged file is a cache hit, which would not store it again). Moved shots not in the folder are left alone.
+        """
         on_disk = {self.to_rel(k) for k in on_disk}
         rows = self.db.execute(
-            "SELECT key, state FROM shots WHERE event_id = ? AND state IN ('present', 'missing')", (event_id,)
+            "SELECT key, state FROM shots WHERE event_id = ? AND state IN ('present', 'missing', 'moved')", (event_id,)
         ).fetchall()
         self.db.executemany(
             "UPDATE shots SET state = 'missing', group_id = NULL, auto_verdict = NULL, reason = NULL, face_rank = '' "
@@ -590,7 +592,7 @@ class Store:
         )
         self.db.executemany(
             "UPDATE shots SET state = 'present' WHERE key = ?",
-            [(k,) for k, st in rows if st == "missing" and k in on_disk],
+            [(k,) for k, st in rows if st in ("missing", "moved") and k in on_disk],
         )
 
     def save_verdicts(self, shots: list[Shot]) -> None:

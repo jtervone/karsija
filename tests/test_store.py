@@ -312,6 +312,8 @@ def test_mark_missing(tmp_path: Path) -> None:
     assert [s.key for s in store.event_shots(event)] == [a.key]
     store.mark_missing(event, {a.key, b.key})
     assert state()[1] == ("present", None, None)
+    store.mark_missing(event, {a.key, b.key, c.key})  # moved back into the folder by hand
+    assert state()[2] == ("present", 1, "keep")
 
 
 def test_settings_in_effect(tmp_path: Path) -> None:
