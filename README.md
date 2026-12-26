@@ -110,6 +110,15 @@ counted there.
 Ctrl+Z undoes the last decision stored on the server, even one made before the page was opened or in another event
 (the page then says so).
 
+**Hyväksy loput** (in the grid's toolbar) finishes an event in one step: it accepts the suggestion for every shot of
+the event that has no decision yet, singles and groups alike, instead of a Space for each. It first shows how many
+shots it would keep and reject (*Pidetään 12 kuvaa, hylätään 30 kuvaa.*) and stores nothing until confirmed with
+**Hyväksy**. Decisions already made (stars too) stay as they are, and shots that could not be analysed have no
+suggestion and stay undecided; the summary counts both. Shots hidden by the filters are included, like with Space:
+when a filter is on, the summary says how many of the accepted shots it hides. One Ctrl+Z undoes the whole accept.
+It only stores decisions: no library file is touched until the event is applied with Toteuta, which still has to be
+confirmed. While its dialog is open, the review keys do nothing and Esc closes it.
+
 The toolbar also has **Asetukset** (see [Calibrating thresholds](#calibrating-thresholds)) and **Toteuta**, and
 under the grid **Toteutukset** lists the event's applies (see [Safety model](#safety-model)).
 
@@ -188,14 +197,15 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 | 1–5, 0 | stars; 1–5 also keep the shot (a rejected one too), in the same step, so Ctrl+Z takes back both; 0 takes the stars off and leaves the decision |
 | U | back to the suggestion: clears the decision and the stars |
 | Space | accept the suggestion for the group's shots that have no decision yet (also those a filter hides) and go to the next group (in compare, the next group with two or more shots shown) |
-| Ctrl+Z | undo the last decision (a Space counts as one); again to go further back |
+| Ctrl+Z | undo the last decision (a Space, or a Hyväksy loput, counts as one); again to go further back |
 | Enter, C | open the shot (in compare, the selected one) in the loupe, compare the group's shots |
 | Z | in the loupe and compare: zoom in (100 % of the original; 200 % on a 2× screen when the original is small) around the pointer (or the centre; in compare, of the selected pane) / fit |
 | Esc | back to the grid; in the grid, closes the message under the toolbar, then Asetukset |
 | ? | all of these on the page |
 
-Only ← → and ↑ ↓ repeat while held, so holding P or Space does not decide shot after shot. While the Toteuta
-dialog is open, the review keys do nothing.
+Only ← → and ↑ ↓ repeat while held, so holding P or Space does not decide shot after shot. While the Toteuta or
+Hyväksy loput dialog is open, the review keys do nothing. Hyväksy loput has no key of its own: it is the toolbar
+button (see [Tapahtuma](#tapahtuma)).
 
 ## Safety model
 
@@ -523,8 +533,13 @@ count, the mean of the middle two): `rel_blur` × `median_sharp` is the relative
   decision: a change that would leave it with stars but no `user_verdict` is refused with `422`.
 - `POST /api/groups/{event_id}/{group_id}/accept` applies the suggested keep/reject to the shots of the group that
   have no decision yet. Shots already decided, and shots that could not be analysed, are left alone.
-- `POST /api/decisions/undo` undoes the latest decision (a group accept counts as one); call it again to go
-  further back
+- `POST /api/events/{id}/accept`, optionally with `{"ids": [shot ids]}`, applies the suggested keep/reject to the
+  shots of the event that have no decision yet (Hyväksy loput), as one batch; with `ids`, only to those of them (the
+  UI sends the shots its summary counted, so a shot decided meanwhile is left alone). Shots already decided, and
+  shots that could not be analysed, are left alone; nothing in the library is touched. Returns `batch` (null when
+  nothing was left to decide) and the changed `shots`. `404` for an unknown event.
+- `POST /api/decisions/undo` undoes the latest decision (a group or event accept counts as one); call it again to
+  go further back
 
 ### Apply and restore
 

@@ -47,6 +47,25 @@ export function filterGroups(groups, shots, filters) {
   return out;
 }
 
+/**
+ * What Hyväksy loput would do to the shots of an event (`shots`: Map id -> shot): `keep` and `reject`, the ids of
+ * the shots without a decision whose suggestion it accepts; `decided`, shots with a decision, left as they are;
+ * `unanalysed`, shots without a decision or a suggestion (they could not be analysed), left undecided; `hidden`, how
+ * many of `keep` and `reject` are not among `shown` (a Set of the ids the filters show; null: all are shown).
+ */
+export function acceptSummary(shots, shown = null) {
+  const out = { keep: [], reject: [], decided: 0, unanalysed: 0, hidden: 0 };
+  for (const [id, s] of shots) {
+    if (s.user_verdict != null) out.decided += 1;
+    else if (!SUGGESTION[s.auto_verdict]) out.unanalysed += 1;
+    else {
+      out[SUGGESTION[s.auto_verdict]].push(id);
+      if (shown && !shown.has(id)) out.hidden += 1;
+    }
+  }
+  return out;
+}
+
 /** Positions of the shown shots, for moving with the arrow keys. */
 export class Order {
   constructor(groups) {
@@ -145,9 +164,8 @@ export function reduce(state, action) {
  * Shots and decisions of event `eventId`, reloaded whenever `version` changes. A change of `epoch` (an apply or
  * restore) empties the page's undo stack.
  *
- * Returns `{ data, groups, shots, error, notice, failure, decide, accept, undo, notify, dismiss, settled }`: `shots` maps a
- * shot id to
- * the shot with its decision as last made here; `data` is null while the event loads. Decisions are written one at
+ * Returns `{ data, groups, shots, error, notice, failure, decide, accept, acceptAll, undo, notify, dismiss, settled }`:
+ * `shots` maps a shot id to the shot with its decision as last made here; `data` is null while the event loads. Decisions are written one at
  * a time in the order they were made, so an undo always reaches the server after the decision it undoes.
  */
 export function useReview(eventId, version, epoch = 0) {
@@ -228,6 +246,26 @@ export function useReview(eventId, version, epoch = 0) {
   }, [eventId, write]);
 
   /**
+   * Accept the suggestion for the shots `ids` of the event that still have no decision (Hyväksy loput), as one
+   * batch: one undo takes it all back. Returns false when none is left.
+   */
+  const acceptAll = useCallback((ids) => {
+    const changes = new Map();
+    const prev = new Map();
+    for (const id of ids) {
+      const s = latest.current.get(id);
+      if (s && s.user_verdict == null && SUGGESTION[s.auto_verdict]) {
+        changes.set(id, { user_verdict: SUGGESTION[s.auto_verdict] });
+        prev.set(id, { user_verdict: s.user_verdict, rating: s.rating });
+      }
+    }
+    if (changes.size === 0) return false;
+    const body = { ids: [...changes.keys()] };
+    write(changes, () => api(`/events/${eventId}/accept`, { method: 'POST', body }), remember(prev));
+    return true;
+  }, [eventId, write]);
+
+  /**
    * Undo the last decision batch, on the server: it may be one made before this page was opened, or in another
    * event. Returns the ids of the shots it is known to restore (empty when only the server knows).
    */
@@ -255,6 +293,6 @@ export function useReview(eventId, version, epoch = 0) {
   return {
     data: ours ? state.data : null, groups: ours ? state.groups : [], shots,
     error: state.error?.eventId === eventId ? state.error.message : null,
-    notice: state.notice, failure: state.failure, decide, accept, undo, notify, dismiss, settled,
+    notice: state.notice, failure: state.failure, decide, accept, acceptAll, undo, notify, dismiss, settled,
   };
 }
