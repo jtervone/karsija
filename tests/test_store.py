@@ -16,7 +16,6 @@ from karsija.actions import xmp_set
 from karsija.analysis import DEFAULT_SETTINGS, Shot
 from karsija.store import (
     CACHE_VERSION,
-    RAW_CACHE_VERSION,
     SCHEMA,
     SCHEMA_VERSION,
     UNSET,
@@ -69,19 +68,47 @@ def test_signature_covers_every_file(tmp_path: Path) -> None:
     assert Store.signature([str(raw), str(jpg)]) != sig
 
 
-def test_raw_only_shots_have_their_own_cache_version(tmp_path: Path) -> None:
-    """RAW-only analyses changed (turned upright): their old rows must not be reused; JPEG ones stay valid."""
+@pytest.mark.parametrize("old", ["v4", "v5"])  # the old script's cache; RAW-only shots analysed upright
+def test_older_analyses_are_misses(tmp_path: Path, old: str) -> None:
+    """Sharpness is measured differently since cache version 6: no shot analysed before may be reused."""
     raw, jpg = tmp_path / "a.nef", tmp_path / "a.jpg"
     raw.write_bytes(b"raw")
     jpg.write_bytes(b"jpeg")
-    assert Store.signature([str(raw)]).startswith(f"v{RAW_CACHE_VERSION}|")
-    assert Store.signature([str(jpg), str(raw)]).startswith(f"v{CACHE_VERSION}|")
-    assert Store.signature([str(jpg)]).startswith(f"v{CACHE_VERSION}|") and CACHE_VERSION == 4  # legacy cache
+    assert CACHE_VERSION == 6
+    for files in ([str(raw)], [str(jpg)], [str(jpg), str(raw)]):
+        assert Store.signature(files).startswith(f"v{CACHE_VERSION}|")
     store = Store(tmp_path / "karsija.sqlite")
-    old_sig = Store.signature([str(raw)]).replace(f"v{RAW_CACHE_VERSION}|", "v4|", 1)
-    store.put(store.event_id("2025/2025-06-01-x"), Shot(key=str(raw), files=[str(raw)], sharp=50.0), old_sig)
-    assert store.get(str(raw), Store.signature([str(raw)])) is None
+    sig = Store.signature([str(jpg), str(raw)])
+    store.put(
+        store.event_id("2025/2025-06-01-x"),
+        Shot(key=str(raw), files=[str(jpg), str(raw)], sharp=50.0),
+        sig.replace(f"v{CACHE_VERSION}|", f"{old}|", 1),
+    )
+    assert store.get(str(raw), sig) is None
     store.close()
+
+
+def test_upgrade_to_8_carries_shares_over(tmp_path: Path) -> None:
+    """Stored rel_blur and sim_keep become the shares of the new measure; abs_blur and the rest stay. Events become
+    not analysed."""
+    path = tmp_path / "karsija.sqlite"
+    store = Store(path)
+    store.set_settings({"abs_blur": 12.5, "rel_blur": 0.302, "sim_keep": 0.909, "gap": 5.0})
+    event = store.event_id("2025/2025-06-01-x")
+    store.put(event, Shot(key="/lib/a.jpg", files=["/lib/a.jpg"], sharp=50.0), "v5|a")
+    store.mark_analysed([event], 1000.0)
+    store.commit()
+    store.db.execute("PRAGMA user_version = 7")  # as main's schema 7 (restored operations) left it
+    store.close()
+
+    store = Store(path)
+    assert store.get_settings() == {"abs_blur": 12.5, "rel_blur": 0.067, "sim_keep": 0.722, "gap": 5.0}
+    # old scores: the event is not analysed until it is analysed again, so a rejudge leaves it alone; its shots stay
+    assert store.analysed_events() == []
+    assert [s.sharp for s in store.event_shots(event)] == [50.0]
+    assert store.db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
+    store.close()
+    assert Store(path).get_settings()["rel_blur"] == 0.067  # once only
 
 
 def test_put_keeps_user_decisions(tmp_path: Path) -> None:
@@ -218,6 +245,13 @@ def test_upgrade_from_schema_1(tmp_path: Path) -> None:
     assert store.db.execute("SELECT analysed_at FROM events").fetchall() == [(None,)]
 
 
+@pytest.fixture
+def keep_analysed_at(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Leave out the schema 8 step, which marks every event as not analysed, to see what the schema 3 step set."""
+    monkeypatch.setattr(Store, "_upgrade_to_8", lambda self: None)
+
+
+@pytest.mark.usefixtures("keep_analysed_at")
 def test_upgrade_from_schema_1_without_jobs(tmp_path: Path) -> None:
     """A judged event of a schema-1 database without a jobs table counts as analysed, time unknown."""
     path = tmp_path / "karsija.sqlite"
@@ -229,6 +263,20 @@ def test_upgrade_from_schema_1_without_jobs(tmp_path: Path) -> None:
     db.commit()
     db.close()
     assert Store(path).db.execute("SELECT analysed_at FROM events").fetchall() == [(0,)]
+
+
+def test_upgrade_from_schema_2_ends_not_analysed(tmp_path: Path) -> None:
+    """All the way to schema 8, an event judged before is not analysed: its scores are of the old measure."""
+    path = tmp_path / "karsija.sqlite"
+    db = sqlite3.connect(path)
+    db.executescript(without_analysed_at(SCHEMA) + "PRAGMA user_version = 2;")
+    db.execute("INSERT INTO events (rel_path, year, name) VALUES ('2025/2025-06-01-judged', 2025, '2025-06-01-judged')")
+    db.execute("INSERT INTO shots (event_id, key, files, sig, auto_verdict) VALUES (1, '/a.jpg', '[]', 's', 'best')")
+    db.commit()
+    db.close()
+    store = Store(path)
+    assert store.analysed_events() == []
+    assert store.db.execute("SELECT auto_verdict FROM shots").fetchall() == [("best",)]
 
 
 def test_upgrade_to_schema_4_keeps_starred_shots(tmp_path: Path) -> None:
@@ -261,6 +309,7 @@ def test_upgrade_to_schema_4_keeps_starred_shots(tmp_path: Path) -> None:
     ).fetchall() == [(None, None, "keep", 4), ("keep", 3, None, 0)]
 
 
+@pytest.mark.usefixtures("keep_analysed_at")
 def test_upgrade_from_schema_2(tmp_path: Path) -> None:
     path = tmp_path / "karsija.sqlite"
     db = sqlite3.connect(path)
@@ -585,7 +634,7 @@ def test_values_karsija_writes_are_not_the_users_own(xmp_lib: tuple[Store, Path,
     assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (4, "Green")
 
 
-def test_upgrade_to_8_adds_the_sidecar_columns(tmp_path: Path) -> None:
+def test_upgrade_to_9_adds_the_sidecar_columns(tmp_path: Path) -> None:
     path = tmp_path / "karsija.sqlite"
     db = sqlite3.connect(path)
     schema = re.sub(r",\s*xmp_sig[^;]*?xmp_error\s+TEXT NOT NULL DEFAULT ''\s+-- [^\n]*\n", "\n", SCHEMA)
@@ -593,7 +642,7 @@ def test_upgrade_to_8_adds_the_sidecar_columns(tmp_path: Path) -> None:
     db.executescript(schema)
     db.execute("INSERT INTO events (id, rel_path, year, name) VALUES (1, '2025/2025-06-01-x', 2025, 'x')")
     db.execute("INSERT INTO shots (event_id, key, files, sig) VALUES (1, '2025/2025-06-01-x/a.jpg', '[]', 's')")
-    db.execute("PRAGMA user_version = 7")
+    db.execute("PRAGMA user_version = 8")
     db.commit()
     db.close()
     store = Store(path)

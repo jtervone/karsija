@@ -174,7 +174,7 @@ def test_settings_defaults(server: Server) -> None:
         "gap": 3.0,
         "hamming": 40,
         "abs_blur": 10.0,
-        "rel_blur": 0.25,
+        "rel_blur": 0.05,
         "sim_keep": 0.0,
     }
 
@@ -958,13 +958,13 @@ def test_settings_change_rejudges_from_stored_metrics(own: Server, monkeypatch: 
 
     # null puts the default back; the original verdicts return
     resp = own.client.put("/api/settings", json={"gap": None, "abs_blur": None}, headers=JSON)
-    assert resp.json()["settings"] == {"gap": 3.0, "hamming": 40, "abs_blur": 10.0, "rel_blur": 0.25, "sim_keep": 0.0}
+    assert resp.json()["settings"] == {"gap": 3.0, "hamming": 40, "abs_blur": 10.0, "rel_blur": 0.05, "sim_keep": 0.0}
     assert {n: s["auto_verdict"] for n, s in own.shots().items() if n in EXPECTED} == EXPECTED
     assert own.client.get("/api/library").json()["years"][0]["events"][0]["candidates"] == 6
 
     # the default's value (Oletukset in the UI) also follows the default: nothing stays stored
     own.client.put("/api/settings", json={"hamming": 20, "rel_blur": 0.5}, headers=JSON)
-    own.client.put("/api/settings", json={"hamming": 40, "rel_blur": 0.25}, headers=JSON)
+    own.client.put("/api/settings", json={"hamming": 40, "rel_blur": 0.05}, headers=JSON)
     store = Store(own.db)
     assert store.get_settings() == {}
     store.close()

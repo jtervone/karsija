@@ -12,10 +12,11 @@ import cv2
 import numpy as np
 
 from karsija import faces, previews
-from karsija.library import capture_time, exif_metadata, load_image
+from karsija.library import ANALYSIS_EDGE, SHARP_EDGE, capture_time, decode, downscale, exif_metadata
 
 GRID = 8  # sharpness tiles per axis
 REJECTED = {"similar", "blurry"}  # verdicts that suggest a reject
+SHARP_SCALE = 10.0  # sharpness = this x energy; puts blurry shots near where the 1024 px measure had them
 MIN_HIST = 0.9  # colour histogram correlation that lets a looser dHash match group
 
 # Grouping and judging thresholds; the `settings` table overrides them
@@ -23,14 +24,28 @@ DEFAULT_SETTINGS: dict[str, float] = {
     "gap": 3.0,  # max seconds between consecutive shots of a group
     "hamming": 40,  # max dHash difference (0-256) of similar shots
     "abs_blur": 10.0,  # sharpness below this = blurry
-    "rel_blur": 0.25,  # below this fraction of the event median = blurry
+    "rel_blur": 0.05,  # below this fraction of the event median = blurry
     "sim_keep": 0.0,  # keep a group member whose sharpness >= this x the best (0 = only the best)
 }
+
+VERDICT_FI = {"best": "Paras", "keep": "Pidä", "similar": "Samankaltainen", "blurry": "Epäterävä", "error": "Virhe"}
+
+# Share of a sharp shot's sharpness kept by a blurred copy, measured at 1024 px without noise handling (before
+# schema 8) and at SHARP_EDGE with it (now), on synthetic 6000 px scenes blurred by Gaussians of sigma 0.4-8 px.
+# ``convert_share`` carries a stored ``rel_blur`` or ``sim_keep`` over to the new measure along it.
+_SHARE_OLD = (0.0, 0.036, 0.070, 0.175, 0.302, 0.525, 0.674, 0.828, 0.909, 0.984, 1.0)
+_SHARE_NEW = (0.0, 0.008, 0.013, 0.032, 0.067, 0.177, 0.310, 0.540, 0.722, 0.946, 1.0)
+
+
+def convert_share(old: float) -> float:
+    """A share of sharpness (``rel_blur``, ``sim_keep``) of the old 1024 px measure, as a share of the new one."""
+    return round(float(np.interp(old, _SHARE_OLD, _SHARE_NEW)), 3)
+
 
 # Exposure as a tie-breaker that is not only for exact ties: among the shots of a group at least EXPOSURE_CLOSE x as
 # sharp as the sharpest, the least clipped one is best if it clips at least EXPOSURE_MARGIN (a fraction of the
 # frame, highlights + shadows) less than the sharpest.
-EXPOSURE_CLOSE = 0.95
+EXPOSURE_CLOSE = 0.85  # 0.95 of the 1024 px measure (convert_share): a blur of sigma ~0.5 px on a 6000 px frame
 EXPOSURE_MARGIN = 0.02
 
 
@@ -77,9 +92,42 @@ def directional_energy(gray: np.ndarray) -> list[np.ndarray]:
     return [cv2.filter2D(g32, -1, k) ** 2 for k in _DIR_KERNELS]
 
 
-def sharpness(gray: np.ndarray, dirs: list[np.ndarray] | None = None) -> tuple[float, float]:
+# Immerkaer's mask: the difference of two Laplacians, blind to edges and gradients along the axes. White noise of
+# standard deviation sigma gives it an energy of 36 sigma^2 (the squares of its weights), and each of _DIR_KERNELS 6.
+_NOISE_MASK = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], np.float32)
+NOISE_BLOCK = 16  # px; noise is estimated from the smoothest blocks of this size
+NOISE_SHARE = 10  # percentile of the block energies taken as noise
+NOISE_BIAS = 1.25  # that percentile of pure white noise is 1/1.25 of its mean energy (measured)
+
+
+def noise_floor(gray: np.ndarray) -> float:
+    """Energy that noise adds to each of ``directional_energy``, estimated from the image itself.
+
+    The image is cut into ``NOISE_BLOCK`` blocks and the energy of Immerkaer's mask measured in each: the smoothest
+    blocks (sky, out-of-focus background, skin) hold little but noise, so a low percentile of the blocks' energies,
+    corrected for being a low percentile, is the noise's (6/36 of it for a directional kernel). Blocks with clipped
+    pixels are left out: clipping removes noise. A clean image with any smooth part gets a floor near 0; one with
+    fine texture everywhere (foliage filling the frame) gets some of its texture counted as noise.
     """
-    Focus-region sharpness.
+    b = NOISE_BLOCK
+    hb, wb = gray.shape[0] // b, gray.shape[1] // b
+    if hb == 0 or wb == 0:
+        return 0.0
+    energy = cv2.filter2D(gray.astype(np.float32), -1, _NOISE_MASK, borderType=cv2.BORDER_REFLECT) ** 2
+    blocks = energy[: hb * b, : wb * b].reshape(hb, b, wb, b).mean(axis=(1, 3))
+    g = gray[: hb * b, : wb * b]
+    clipped = ((g == 0) | (g == 255)).reshape(hb, b, wb, b).mean(axis=(1, 3))
+    usable = blocks[clipped < 0.05]
+    if usable.size == 0:
+        return 0.0
+    return float(np.percentile(usable, NOISE_SHARE)) * NOISE_BIAS * 6 / 36
+
+
+def sharpness(
+    gray: np.ndarray, dirs: list[np.ndarray] | None = None, floor: float | None = None
+) -> tuple[float, float]:
+    """
+    Focus-region sharpness of ``gray`` (``analyse_file`` gives it the image scaled to ``SHARP_EDGE``).
 
     For each tile, second-derivative energy is measured in four directions and
     the *weakest* direction is used: camera shake / motion blur smears detail
@@ -89,9 +137,14 @@ def sharpness(gray: np.ndarray, dirs: list[np.ndarray] | None = None) -> tuple[f
     The score is the mean of the sharpest ~10 % of tiles, so a shallow
     depth-of-field shot with a sharp subject scores high even though most of
     the frame is soft, while a missed-focus or shaken frame has no sharp tiles.
+
+    The energy noise adds (``noise_floor``, or ``floor`` if given) is taken off each tile's, so a high-ISO shot
+    does not score sharper than a clean one: at ``SHARP_EDGE`` noise is averaged away less than at 1024 px.
     """
     if dirs is None:
         dirs = directional_energy(gray)
+    if floor is None:
+        floor = noise_floor(gray)
     h, w = gray.shape
     th, tw = h // GRID, w // GRID
     scores = []
@@ -101,8 +154,8 @@ def sharpness(gray: np.ndarray, dirs: list[np.ndarray] | None = None) -> tuple[f
             # skip flat tiles (sky, blown-out areas) – they say nothing about focus
             if gray[sl].std() < 4:
                 continue
-            scores.append(min(float(d[sl].mean()) for d in dirs))
-    global_score = float(min(d.mean() for d in dirs))
+            scores.append(_score(min(float(d[sl].mean()) for d in dirs), floor))
+    global_score = _score(min(float(d.mean()) for d in dirs), floor)
     if not scores:
         return 0.0, global_score
     scores.sort(reverse=True)
@@ -110,11 +163,31 @@ def sharpness(gray: np.ndarray, dirs: list[np.ndarray] | None = None) -> tuple[f
     return float(np.mean(top)), global_score
 
 
-def face_sharpness(dirs: list[np.ndarray], boxes: list[faces.Box]) -> float:
-    """Mean sharpness of the faces, each measured over its box like a tile (weakest direction), 0 without faces."""
+def _score(energy: float, floor: float) -> float:
+    """Sharpness of a region from its directional energy and the image's noise floor."""
+    return SHARP_SCALE * max(0.0, energy - floor)
+
+
+def face_sharpness(dirs: list[np.ndarray], boxes: list[faces.Box], floor: float = 0.0) -> float:
+    """Mean sharpness of the faces, each measured over its box like a tile (weakest direction), 0 without faces.
+    ``boxes`` are in pixels of the image ``dirs`` were measured on."""
+    boxes = [(x, y, w, h) for x, y, w, h in boxes if w > 0 and h > 0]
     if not boxes:
         return 0.0
-    return float(np.mean([min(float(d[y : y + h, x : x + w].mean()) for d in dirs) for x, y, w, h in boxes]))
+    return float(
+        np.mean([_score(min(float(d[y : y + h, x : x + w].mean()) for d in dirs), floor) for x, y, w, h in boxes])
+    )
+
+
+def scale_boxes(boxes: list[faces.Box], factor: float, shape: tuple[int, ...]) -> list[faces.Box]:
+    """Face boxes found on one image, in pixels of the same image scaled by ``factor`` (of size ``shape``)."""
+    h, w = shape[:2]
+    out = []
+    for bx, by, bw, bh in boxes:
+        x0, y0 = min(w, round(bx * factor)), min(h, round(by * factor))
+        x1, y1 = min(w, round((bx + bw) * factor)), min(h, round((by + bh) * factor))
+        out.append((x0, y0, x1 - x0, y1 - y0))
+    return out
 
 
 def dhash(gray: np.ndarray, size: int = 16) -> str:
@@ -146,28 +219,41 @@ def analyse_file(
     files: list[str],
     preview: tuple[Path, str] | None = None,
     timings: dict[str, float] | None = None,
+    legacy: bool = False,
 ) -> Shot:
     """Metrics of one shot. ``preview``: ``(cache dir, signature)``, also write its previews from the decoded image.
-    ``timings``: gets the seconds face detection took, as ``faces``."""
+    ``timings``: gets the seconds face detection took, as ``faces``. ``legacy``: measure sharpness as before cache
+    version 6, at ``ANALYSIS_EDGE`` without the noise floor, in its units (``karsija sharpness`` compares the two)."""
     shot = Shot(key=primary, files=files)
     try:
         # Prefer an out-of-camera JPEG for analysis if one exists (faster, full res)
         src = previews.source_file(primary, files)
-        bgr, pil = load_image(src)
-        if preview is not None and pil is not None:
+        full, pil = decode(src)
+        # grouping, clipping and faces at ANALYSIS_EDGE as before; sharpness at SHARP_EDGE, from the full image too
+        # (turned grey first: half the resize work)
+        bgr = downscale(full, ANALYSIS_EDGE)
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        fine = gray if legacy else downscale(cv2.cvtColor(full, cv2.COLOR_BGR2GRAY), SHARP_EDGE)
+        del full
+        if preview is not None:
             try:
                 previews.write_all(pil, *preview)
             except Exception:  # noqa: BLE001
                 pass  # made on request instead; a full disk must not fail the analysis
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         shot.taken = capture_time(src, pil)
         shot.exif = exif_metadata(pil)
-        dirs = directional_energy(gray)
-        shot.sharp, shot.sharp_global = sharpness(gray, dirs)
+        dirs = directional_energy(fine)
+        floor = 0.0 if legacy else noise_floor(fine)
+        shot.sharp, shot.sharp_global = sharpness(fine, dirs, floor)
         t0 = time.perf_counter()
         boxes = faces.detect(bgr)
         if boxes is not None:
-            shot.faces, shot.face_sharp = len(boxes), face_sharpness(dirs, boxes)
+            fine_boxes = scale_boxes(boxes, fine.shape[1] / bgr.shape[1], fine.shape)
+            shot.faces, shot.face_sharp = len(boxes), face_sharpness(dirs, fine_boxes, floor)
+        if legacy:
+            shot.sharp, shot.sharp_global, shot.face_sharp = (
+                v / SHARP_SCALE for v in (shot.sharp, shot.sharp_global, shot.face_sharp)
+            )
         if timings is not None:
             timings["faces"] = time.perf_counter() - t0
         shot.clip_hi = float((gray >= 250).mean())

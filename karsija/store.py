@@ -58,12 +58,13 @@ from karsija.actions import (
     new_sidecar,
     xmp_read,
 )
-from karsija.analysis import DEFAULT_SETTINGS, Shot
-from karsija.library import EVENT_DIR_RE, JPEG_EXT, group_shots, inside_root, read_exif
+from karsija.analysis import DEFAULT_SETTINGS, Shot, convert_share
+from karsija.library import EVENT_DIR_RE, group_shots, inside_root, read_exif
 
-CACHE_VERSION = 4
-RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 8
+# 4 = the old script's cache; 5 = shots without a JPEG analysed upright (turned by the RAW's own orientation);
+# 6 = sharpness measured at SHARP_EDGE with noise taken off
+CACHE_VERSION = 6
+SCHEMA_VERSION = 9
 XMP_SIG_VERSION = 1  # shots.xmp_sig: a new version reads every sidecar again
 MAX_SIDECAR = 16 * 1024 * 1024  # bytes: a larger "sidecar" is not read
 
@@ -248,8 +249,7 @@ def _sig_files(sig: str) -> set[tuple[str, int, int]]:
 def _signature(files: list[tuple[str, os.stat_result]]) -> str:
     """``Store.signature`` of a shot's files, given as ``(path as stored, stat)``."""
     parts = sorted(f"{path}:{st.st_size}:{int(st.st_mtime)}" for path, st in files)
-    jpeg = any(os.path.splitext(path)[1].lower() in JPEG_EXT for path, _st in files)
-    return f"v{CACHE_VERSION if jpeg else RAW_CACHE_VERSION}|" + "|".join(parts)
+    return f"v{CACHE_VERSION}|" + "|".join(parts)
 
 
 def folder_changes(root: Path, folder: Path, stored: dict[str, tuple[str, str]]) -> dict[str, int]:
@@ -323,6 +323,8 @@ class Store:
             self._upgrade_to_7()
         if version in (1, 2, 3, 4, 5, 6, 7):
             self._upgrade_to_8()
+        if version in (1, 2, 3, 4, 5, 6, 7, 8):
+            self._upgrade_to_9()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -440,7 +442,29 @@ class Store:
         self.db.commit()
 
     def _upgrade_to_8(self) -> None:
-        """Schema 8 keeps the rating and label of the user's own in a shot's sidecars. They are read at the next
+        """Schema 8 comes with sharpness measured at a higher resolution (cache version 6), which tells slight blur
+        apart better, so the scores of a group or event spread further. A stored ``rel_blur`` or ``sim_keep`` is
+        carried over to the share of the new measure that cuts at about the same blur (``convert_share``);
+        ``abs_blur`` means about the same as before and stays.
+
+        Every event becomes not analysed (``analysed_at`` NULL): its stored scores are of the old measure, so
+        Kirjasto offers **Analysoi** and a change of thresholds does not judge them again (``analysed_events``)
+        until they are analysed again. Shots, decisions and stored verdicts stay."""
+        has = {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "events" in has:
+            self.db.execute("UPDATE events SET analysed_at = NULL")
+        if "settings" not in has:
+            self.db.commit()
+            return
+        rows = self.db.execute("SELECT key, value FROM settings WHERE key IN ('rel_blur', 'sim_keep')").fetchall()
+        self.db.executemany(
+            "UPDATE settings SET value = ? WHERE key = ?",
+            [(json.dumps(convert_share(float(json.loads(v)))), k) for k, v in rows],
+        )
+        self.db.commit()
+
+    def _upgrade_to_9(self) -> None:
+        """Schema 9 keeps the rating and label of the user's own in a shot's sidecars. They are read at the next
         analysis (``refresh_xmp``), without analysing the images again."""
         if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shots'").fetchone():
             return
@@ -466,13 +490,11 @@ class Store:
     @staticmethod
     def signature(files: list[str], root: Path | None = None, at: list[str] | None = None) -> str:
         """Cache key: path + size + mtime of every file of the shot, the path relative to ``root`` if given (as the
-        store keeps it: a moved library is not analysed again).
+        store keeps it: a moved library is not analysed again). ``CACHE_VERSION`` leads it, so a shot analysed by
+        an older measure is analysed again.
 
         ``at``: where each file is now, when that is not its path (a rejected shot in the reject folder): its size and
         mtime are read there, so a moved shot keeps the signature, and the previews, it had before the move.
-
-        A shot without a JPEG has its own version: its analyses (and previews) changed when RAW orientation was
-        applied, while JPEG and RAW+JPEG shots, including those imported from the old cache, stay valid.
         """
         return _signature([(rel_path(root, f), os.stat(now)) for f, now in zip(files, at or files, strict=True)])
 
@@ -762,7 +784,8 @@ class Store:
     def import_legacy_cache(self, path: Path, root: Path) -> int:
         """Copy analyses from the old ``cache.sqlite`` of karsija.py. Returns the number of shots imported.
 
-        Its signatures use the same format, so the imported rows are cache hits as long as the files are unchanged.
+        Its signatures carry an older cache version (``v4``), so the imported shots are analysed again on the next
+        run all the same.
         Rows outside ``root`` or outside a ``YYYY/YYYY-MM-DD...`` event folder are skipped.
         """
         names = {f.name for f in fields(Shot)}

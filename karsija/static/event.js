@@ -5,18 +5,29 @@ import { Grid, groupBest } from './grid.js';
 import { Karsitut } from './karsitut.js';
 import { ShortcutHelp, useKeys } from './keys.js';
 import { Loupe } from './loupe.js';
-import { AUTO_ADVANCE_KEY, CANDIDATE, Order, advance, browserStorage, filterGroups, rateFields, readFlag, useReview,
-  writeFlag } from './review.js';
+import { AUTO_ADVANCE_KEY, CANDIDATE, FILTERS, NO_FILTERS, Order, advance, browserStorage, filterGroups, rateFields,
+  readFlag, toggleFilter, useReview, writeFlag } from './review.js';
 import { SettingsPanel } from './settings.js';
 import { fmt, html, preload, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from './ui.js';
 
 const TITLES = { event: 'Tapahtuma', loupe: 'Kuva', compare: 'Vertailu' };
-const FILTERS = [
-  ['candidates', 'Vain ehdokkaat', 'automaattisesti samankaltaisiksi tai epäteräviksi arvioidut'],
-  ['groups', 'Vain ryhmät', 'ryhmät, joissa on useampi kuva'],
-  ['unreviewed', 'Vain tarkastamattomat', 'kuvat ilman omaa päätöstä'],
-];
 const NEIGHBOURS = [-4, 16];         // grid previews loaded ahead of the current shot, behind and ahead
+
+/**
+ * What the view says when switching filter `key` on switched off `cleared` (see `toggleFilter`):
+ * `Vain hylätyt ja Vain pidetyt eivät käy yhteen: Vain pidetyt otettiin pois.`, or null when nothing was.
+ */
+export function clearedText(key, cleared) {
+  if (cleared.length === 0) return null;
+  const names = cleared.map((k) => FILTERS[k].label).join(' ja ');
+  return `${FILTERS[key].label} ja ${names} eivät käy yhteen: ${names} otettiin pois.`;
+}
+
+/** The tooltip of filter `key`: its own, and the filters it switches off. */
+function filterTitle(key) {
+  const { title, excludes } = FILTERS[key];
+  return excludes ? `${title}; ottaa pois: ${excludes.map((k) => FILTERS[k].label).join(', ')}` : title;
+}
 
 /** After a filter is clicked, give Space back to the shortcuts; a filter reached with Tab keeps its focus. */
 function blurFilter() {
@@ -61,7 +72,7 @@ export function position(order, id, filters = {}) {
 
 /** `parts` joined with ` · `, and the active filters. */
 function withFilters(parts, filters) {
-  const active = FILTERS.filter(([key]) => filters[key]).map(([, label]) => label.toLowerCase());
+  const active = Object.entries(FILTERS).filter(([key]) => filters[key]).map(([, f]) => f.label.toLowerCase());
   if (active.length) parts.push(`suodatettu: ${active.join(', ')}`);
   return parts.join(' · ');
 }
@@ -108,7 +119,7 @@ export function EventView({ route, version: jobsVersion }) {
   const version = jobsVersion + applied + rejudged;
   const review = useReview(eventId, version, applied);
   const { data, groups, shots } = review;
-  const [filters, setFilters] = useState({ candidates: false, groups: false, unreviewed: false });
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [cursor, setCursor] = useState(null);
   const [help, setHelp] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -130,7 +141,8 @@ export function EventView({ route, version: jobsVersion }) {
   useEffect(() => { setCursor(null); setApplying(false); undoHint.current = false; }, [eventId]);
 
   // What is shown changes when the filters change or the event reloads, not with each decision: a shot decided
-  // under "Vain tarkastamattomat" stays until then, so the cursor does not jump away from it.
+  // under "Vain tarkastamattomat" (or "Vain hylätyt", "Vain pidetyt") stays until then, so the cursor does not jump
+  // away from it.
   const latest = useRef(shots);
   latest.current = shots;
   const shown = useMemo(() => filterGroups(groups, latest.current, filters), [groups, filters]);
@@ -321,7 +333,19 @@ export function EventView({ route, version: jobsVersion }) {
   });
 
   const ev = data?.event;
-  const toggle = (key) => setFilters((f) => ({ ...f, [key]: !f[key] }));
+  const toggle = (key) => {
+    const next = toggleFilter(filters, key);
+    setFilters(next.filters);
+    const text = clearedText(key, next.cleared);
+    if (text) review.notify(text);
+  };
+  /** From the Toteuta dialog: the shots that would be moved, as images in the grid. */
+  const showRejected = () => {
+    setApplying(false);
+    setFilters({ ...NO_FILTERS, rejected: true });
+    setCursor(null);
+    review.notify('Näytetään vain hylätyt kuvat. Toteuta on yläpalkissa; Vain hylätyt pois näyttää taas kaikki.');
+  };
   const nextGroup = comparing && current != null ? comparableGroup(order, current, 1) : null;
   return html`<main class=${`page wide${route.view === 'event' ? '' : ' loupe-page'}`}>
     <p class="crumbs">
@@ -332,8 +356,8 @@ export function EventView({ route, version: jobsVersion }) {
       <h1>${ev ? ev.name : TITLES[route.view]}</h1>
       ${ev && html`<${Counts} ev=${ev} shots=${shots} />`}
       ${route.view === 'event' && ev && html`<div class="filters" onPointerUp=${blurFilter}>
-        ${FILTERS.map(([key, label, title]) => html`<label key=${key} title=${title}>
-          <input type="checkbox" checked=${filters[key]} onChange=${() => toggle(key)} /> ${label}</label>`)}
+        ${Object.entries(FILTERS).map(([key, f]) => html`<label key=${key} title=${filterTitle(key)}>
+          <input type="checkbox" checked=${filters[key]} onChange=${() => toggle(key)} /> ${f.label}</label>`)}
       </div>`}
       <span class="toolbar-actions">
         ${route.view === 'event' && ev && html`<button aria-pressed=${settingsOpen}
@@ -387,6 +411,6 @@ export function EventView({ route, version: jobsVersion }) {
       onChanged=${changed} />`}
     ${help && html`<${ShortcutHelp} onClose=${() => setHelp(false)} />`}
     ${applying && ev && html`<${ApplyDialog} ev=${ev} settled=${review.settled} onClose=${() => setApplying(false)}
-      onChanged=${changed} onRunning=${setApplyRunning} onDone=${applyDone} />`}
+      onChanged=${changed} onRunning=${setApplyRunning} onDone=${applyDone} onShowRejected=${showRejected} />`}
   </main>`;
 }
