@@ -174,9 +174,10 @@ SHUTDOWN_GRACE = 2  # seconds the server waits for open requests when stopped
 MOVE_KINDS = {"blurry", "similar"}
 SCAN_EPILOG = (
     "Mitään ei poisteta. --write-xmp kirjoittaa tuomion XMP-sivutiedostoihin arvioksi ja väritunnisteeksi "
-    "(xmp:Rating, xmp:Label): Paras 5 / Green, Pidä 3, Samankaltainen 1 / Yellow, Epäterävä -1 / Red; "
+    "(xmp:Rating, xmp:Label): Paras 3 / Green, Pidä 3, Samankaltainen 1 / Yellow, Epäterävä -1 / Red; "
     "analysoimatta jääneisiin ei kosketa. Olemassa olevissa sivutiedostoissa muut tiedot säilyvät. Kuva, jonka "
-    "sivutiedostossa on oma arvio tai väritunniste (muu kuin karsijan kirjoittama), jätetään ennalleen; "
+    "sivutiedostossa on oma arvio tai väritunniste (muu kuin karsijan kirjoittama; aiempien versioiden "
+    "5 / Green lasketaan karsijan omaksi), jätetään ennalleen; "
     "--xmp-overwrite korvaa nekin. Pidä-tuomio poistaa vain karsijan omat väritunnisteet. nimi.xmp luodaan "
     "vain, jos kuvalla ei ole yhtään sivutiedostoa. "
     f"--move siirtää karsitut tapahtumakansion {REJECT_DIR}-alikansioon, josta ne voi siirtää takaisin käsin "
