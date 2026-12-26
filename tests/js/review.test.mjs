@@ -2,7 +2,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { keyAction } from '../../karsija/static/keys.js';
-import { AUTO_ADVANCE_KEY, Order, advance, eventGroups, filterGroups, rateFields, readFlag, reduce, writeFlag }
+import { clearedText } from '../../karsija/static/event.js';
+import { AUTO_ADVANCE_KEY, NO_FILTERS, Order, advance, eventGroups, filterGroups, rateFields, readFlag, reduce,
+  toggleFilter, writeFlag }
   from '../../karsija/static/review.js';
 
 const shot = (id, group, auto, decided = null) => ({ id, group_id: group, auto_verdict: auto, user_verdict: decided });
@@ -15,7 +17,7 @@ const DATA = {
   ],
 };
 const SHOTS = new Map(DATA.groups.flatMap((g) => g.shots).map((s) => [s.id, s]));
-const NONE = { candidates: false, groups: false, unreviewed: false };
+const NONE = NO_FILTERS;
 
 test('shots in no group are each a group of their own', () => {
   assert.deepEqual(eventGroups(DATA).map((g) => [g.key, g.groupId, g.ids]),
@@ -29,6 +31,38 @@ test('filters keep every member of a group but show only the shots that pass', (
   const unrev = filterGroups(groups, SHOTS, { ...NONE, unreviewed: true, groups: true });
   assert.deepEqual(unrev.map((g) => g.ids), [[1, 3]]);
   assert.equal(filterGroups(groups, SHOTS, NONE).length, 4);
+});
+
+test('Vain hylätyt and Vain pidetyt show the shots by the decision, and combine with the other filters', () => {
+  const shots = new Map(SHOTS);
+  shots.set(3, { ...shots.get(3), user_verdict: 'reject' });
+  shots.set(4, { ...shots.get(4), user_verdict: 'reject' });
+  const groups = eventGroups(DATA);
+  assert.deepEqual(filterGroups(groups, shots, { ...NONE, rejected: true }).map((g) => [g.ids, g.members]),
+    [[[3], [1, 2, 3]], [[4], [4]]]);
+  assert.deepEqual(filterGroups(groups, shots, { ...NONE, kept: true }).map((g) => g.ids), [[2]]);
+  assert.deepEqual(filterGroups(groups, shots, { ...NONE, rejected: true, groups: true }).map((g) => g.ids), [[3]]);
+  assert.deepEqual(filterGroups(groups, shots, { ...NONE, kept: true, candidates: true }).map((g) => g.ids), [[2]]);
+  assert.deepEqual(filterGroups(groups, SHOTS, { ...NONE, rejected: true }), []);
+});
+
+test('a filter switched on switches off those it cannot be combined with, and says so', () => {
+  let { filters, cleared } = toggleFilter({ ...NONE, unreviewed: true, candidates: true }, 'rejected');
+  assert.deepEqual(filters, { ...NONE, rejected: true, candidates: true });
+  assert.deepEqual(cleared, ['unreviewed']);
+  assert.equal(clearedText('rejected', cleared),
+    'Vain hylätyt ja Vain tarkastamattomat eivät käy yhteen: Vain tarkastamattomat otettiin pois.');
+  ({ filters, cleared } = toggleFilter(filters, 'kept'));
+  assert.deepEqual(filters, { ...NONE, kept: true, candidates: true });
+  assert.deepEqual(cleared, ['rejected']);
+  ({ filters, cleared } = toggleFilter(filters, 'groups'));
+  assert.deepEqual(filters, { ...NONE, kept: true, candidates: true, groups: true });
+  assert.deepEqual(cleared, []);
+  assert.equal(clearedText('groups', cleared), null);
+  // switching one off switches nothing else
+  ({ filters, cleared } = toggleFilter(filters, 'kept'));
+  assert.deepEqual(filters, { ...NONE, candidates: true, groups: true });
+  assert.deepEqual(cleared, []);
 });
 
 test('Order moves by shot and by group and stops at the ends', () => {

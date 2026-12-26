@@ -113,9 +113,14 @@ in a box, single shots without one. A card's colour is the automatic verdict (gr
 red blurry, purple error), with its suggestion (*→ pidä* / *→ hylkää*), the reason and the sharpness (in a group
 also as % of the group's sharpest). Your own decision is a badge in the corner (✓ kept, ✕ rejected and dimmed) and
 the stars at the bottom; without one, the suggestion stands. **Vain ehdokkaat** shows only shots judged similar or
-blurry, **Vain ryhmät** only groups of more than one shot, **Vain tarkastamattomat** only shots without a decision
-(a shot decided meanwhile stays until the filters change or the event reloads, e.g. when an analysis ends). A click
-picks a shot, a double-click opens it (like Enter). The whole event can be reviewed with the keyboard (see
+blurry, **Vain ryhmät** only groups of more than one shot, **Vain tarkastamattomat** only shots without a decision,
+**Vain hylätyt** only shots you rejected and **Vain pidetyt** only shots you kept (stars count as a keep). The
+filters also choose the shots the loupe and Vertailu step through, and the position there names the active ones. A
+shot whose decision changes meanwhile stays until the filters change or the event reloads (e.g. when an analysis
+ends), so the cursor does not jump away from it. A shot is either undecided, rejected or kept, so Vain
+tarkastamattomat, Vain hylätyt and Vain pidetyt exclude each other: switching one on switches the others off, and the
+page says so. The other filters combine freely, e.g. Vain ehdokkaat with Vain pidetyt for the candidates you kept. A
+click picks a shot, a double-click opens it (like Enter). The whole event can be reviewed with the keyboard (see
 [Keyboard shortcuts](#keyboard-shortcuts)).
 
 Decisions show at once and are saved in the background, one at a time in the order they were made. A decision the
@@ -259,6 +264,9 @@ open, the review keys do nothing and Esc closes it (except while the apply runs)
   read-only, a file of the shot that has gone (analyse the event again), or a `_karsitut` that is a symlink or not
   a folder, is listed as a conflict with what to do. Toteuta cannot be confirmed until it is fixed; **Tarkista
   uudelleen** then checks the plan again. Nor can it while an analysis of the event is queued or running.
+- **Näytä hylätyt kuvat** (shown when some shot would move) closes the dialog and switches the grid to Vain hylätyt
+  alone, so the rejects can be looked through once more as images (and changed, e.g. with P) before Toteuta. Vain
+  hylätyt off shows every shot again.
 - If the files or decisions change between the confirmation and the click (another tab, another program), the
   server refuses with *suunnitelma on muuttunut* and nothing changes; check the plan again. If an apply fails part
   way (a full disk), the dialog says so, and the apply is in the history below, from where it can be restored.

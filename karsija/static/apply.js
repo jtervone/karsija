@@ -74,13 +74,13 @@ const STATUS = { running: 'kesken', done: 'toteutettu', failed: 'keskeytyi', und
 /**
  * The confirmation of Toteuta: the plan, its conflicts, and the button that carries it out. While the apply runs,
  * the dialog cannot be closed (`onRunning(true)` tells the view, whose Esc must wait too). `onDone(text)` after a
- * successful apply.
+ * successful apply. `onShowRejected()` closes it and shows the shots it would move as images in the grid.
  *
  * `phase`: loading, plan, loadError (the plan could not be made), running, refused (the server changed nothing:
  * the plan is stale or an analysis started; check it again), failed (the apply stopped part way, or its answer was
  * lost: it is in the history, to be restored there).
  */
-export function ApplyDialog({ ev, settled, onClose, onChanged, onRunning, onDone }) {
+export function ApplyDialog({ ev, settled, onClose, onChanged, onRunning, onDone, onShowRejected }) {
   const [state, setState] = useState({ phase: 'loading', plan: null, error: null });
   const cancel = useRef(null);
 
@@ -127,6 +127,8 @@ export function ApplyDialog({ ev, settled, onClose, onChanged, onRunning, onDone
   const summary = plan && planSummary(plan);
   const recheck = phase === 'loadError' || phase === 'refused' || (phase === 'plan' && summary.reason != null);
   const finished = phase === 'loadError' || phase === 'refused' || phase === 'failed' || !!summary?.empty;
+  // not after a failed apply: some of the rejects may have moved already
+  const browse = (phase === 'plan' || phase === 'refused') && plan.move.length > 0 && onShowRejected;
 
   return html`<div class="overlay" onClick=${close}>
     <section class="help apply" role="dialog" aria-modal="true" aria-label="Toteuta" onClick=${(e) => e.stopPropagation()}>
@@ -164,6 +166,9 @@ export function ApplyDialog({ ev, settled, onClose, onChanged, onRunning, onDone
         ${(phase === 'plan' || running) && !summary.empty && html`<button class="primary" onClick=${confirm}
           disabled=${running || !summary.ready} title=${summary.reason ?? ''}>
           ${running ? 'Toteutetaan…' : 'Toteuta'}</button>`}
+        ${browse && html`<button onClick=${onShowRejected}
+          title="Sulje tämä ja näytä ruudukossa vain hylätyt kuvat (suodatin Vain hylätyt)">
+          Näytä hylätyt kuvat</button>`}
         ${recheck && html`<button onClick=${load}>Tarkista uudelleen</button>`}
         <button ref=${cancel} onClick=${close} disabled=${running}>${finished ? 'Sulje' : 'Peruuta'}</button>
       </div>
