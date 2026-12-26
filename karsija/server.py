@@ -1,7 +1,8 @@
 """Review server: JSON API under ``/api``, background analysis, progress over SSE, static UI from the package.
 
 All library file access goes through ``library.safe_path``: no library file outside the library root is read or
-served. Previews are served from the preview cache (``previews.py``), outside the library.
+served. Previews are served from the preview cache (``previews.py``), outside the library; a shot's full-resolution
+image is either a cached one or its upright JPEG, served from inside the library root.
 """
 
 from __future__ import annotations
@@ -17,9 +18,9 @@ import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -132,6 +133,13 @@ def rejudge(store: Store, settings: dict[str, float]) -> int:
         group_and_judge(shots, settings)
         store.save_verdicts(shots)
     return len(event_ids)
+
+
+class PreviewSource(NamedTuple):
+    key: str
+    files: list[str]
+    sig: str
+    headers: dict[str, str]
 
 
 def etag_matches(if_none_match: str, etag: str) -> bool:
@@ -422,6 +430,22 @@ def create_app(
     app.state.root, app.state.db_path, app.state.runner, app.state.broker = root, db_path, runner, broker
     app.state.previews = preview_cache
 
+    @contextmanager
+    def preview_errors() -> Iterator[None]:
+        """Errors of reading a shot's image or caching its preview as HTTP errors."""
+        try:
+            yield
+        except FileNotFoundError:
+            raise HTTPException(404, "tiedostoa ei ole") from None
+        except RawpyMissing:
+            raise HTTPException(500, "RAW-kuvan esikatselu vaatii rawpy-paketin") from None
+        except previews.NoAccess:
+            raise HTTPException(500, "kuvaa ei voi lukea: ei lukuoikeutta tiedostoon") from None
+        except previews.UnreadableImage:
+            raise HTTPException(422, "kuvaa ei voi lukea: tiedosto on rikki tai sen muotoa ei tueta") from None
+        except OSError as e:
+            raise HTTPException(500, f"esikatselua ei voi tallentaa välimuistiin: {e.strerror or e}") from None
+
     def rel(path: str) -> str:
         if not Path(path).is_absolute():
             return Path(path).as_posix()  # stored relative to the root
@@ -437,7 +461,9 @@ def create_app(
         d["files"] = [rel(f) for f in json.loads(d["files"])]
         # versioned preview URLs: a changed file gets new ones, so the browser may cache them for long
         version = previews.etag(d.pop("sig"))
-        d["preview"] = {size: f"/api/shots/{d['id']}/preview?size={size}&v={version}" for size in previews.SIZES}
+        sizes = [*previews.SIZES, previews.ORIGINAL]
+        d["preview"] = {size: f"/api/shots/{d['id']}/preview?size={size}&v={version}" for size in sizes}
+        d["original_size"] = f"/api/shots/{d['id']}/original?v={version}"
         if "exif" in d:
             d["exif"] = json.loads(d["exif"]) if d["exif"] else {}
         return d
@@ -621,17 +647,9 @@ def create_app(
             raise HTTPException(404, "kuvaa ei ole")
         return shot_json(rows[0])
 
-    @app.get("/api/shots/{shot_id}/preview")
-    def preview(
-        shot_id: int, store: Db, request: Request, size: Literal["grid", "full"] = "grid", v: str | None = None
-    ) -> Response:
-        """Upright JPEG of the shot, long edge 400 px (``grid``) or 2560 px (``full``). Made on first request if the
-        analysis has not made it yet. The ``ETag`` changes whenever a file of the shot changes.
-
-        Use the URLs of the shot's ``preview`` field: their ``v`` names the version, and a response whose ``v`` is
-        the current one may be cached for a year. Without ``v`` (or with an old one) the browser revalidates every
-        time (``no-cache``, then ``304`` by ``ETag``).
-        """
+    def preview_source(store: Store, shot_id: int, request: Request, tag: str, v: str | None) -> PreviewSource:
+        """The shot's files, signature and response headers for a versioned preview resource ``tag``. Raises the
+        ``304`` when the browser's copy (``If-None-Match``) is current."""
         row = store.db.execute("SELECT key, files FROM shots WHERE id = ?", (shot_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "kuvaa ei ole")
@@ -644,26 +662,52 @@ def create_app(
             raise HTTPException(404, "tiedostoa ei ole") from None
         version = previews.etag(sig)
         headers = {
-            "ETag": f'"{version}-{size}"',
+            "ETag": f'"{version}-{tag}"',
             "Cache-Control": f"private, max-age={PREVIEW_MAX_AGE}, immutable" if v == version else "private, no-cache",
             "Cross-Origin-Resource-Policy": "same-origin",  # other sites cannot embed (and probe) previews
             "X-Content-Type-Options": "nosniff",
         }
         if etag_matches(request.headers.get("if-none-match", ""), headers["ETag"]):
-            return Response(status_code=304, headers=headers)
-        try:
-            path = preview_cache.get(key, files, sig, size)
-        except FileNotFoundError:
-            raise HTTPException(404, "tiedostoa ei ole") from None
-        except RawpyMissing:
-            raise HTTPException(500, "RAW-kuvan esikatselu vaatii rawpy-paketin") from None
-        except previews.NoAccess:
-            raise HTTPException(500, "kuvaa ei voi lukea: ei lukuoikeutta tiedostoon") from None
-        except previews.UnreadableImage:
-            raise HTTPException(422, "kuvaa ei voi lukea: tiedosto on rikki tai sen muotoa ei tueta") from None
-        except OSError as e:
-            raise HTTPException(500, f"esikatselua ei voi tallentaa välimuistiin: {e.strerror or e}") from None
-        return FileResponse(path, media_type="image/jpeg", headers=headers)
+            raise HTTPException(304, headers=headers)
+        return PreviewSource(key, files, sig, headers)
+
+    @app.get("/api/shots/{shot_id}/preview")
+    def preview(
+        shot_id: int,
+        store: Db,
+        request: Request,
+        size: Literal["grid", "full", "original"] = "grid",
+        v: str | None = None,
+    ) -> Response:
+        """Upright JPEG of the shot, long edge 400 px (``grid``) or 2560 px (``full``), or at full resolution
+        (``original``: the JPEG itself or the RAW's embedded preview, for 100 % zoom; see ``/original`` for its size).
+        Made on first request if the analysis has not made it yet (``original`` never is). The ``ETag`` changes
+        whenever a file of the shot changes.
+
+        Use the URLs of the shot's ``preview`` field: their ``v`` names the version, and a response whose ``v`` is
+        the current one may be cached for a year. Without ``v`` (or with an old one) the browser revalidates every
+        time (``no-cache``, then ``304`` by ``ETag``).
+        """
+        src = preview_source(store, shot_id, request, size, v)
+        with preview_errors():
+            path = preview_cache.get(src.key, src.files, src.sig, size)
+        if not path.is_relative_to(preview_cache.cache_dir):
+            try:  # the shot's own JPEG (previews.as_is): once more, it must stay inside the library root
+                path = safe_path(root, path.relative_to(root).as_posix())
+            except (UnsafePath, ValueError):
+                raise HTTPException(403, "polku ei ole kirjastossa") from None
+        return FileResponse(path, media_type="image/jpeg", headers=src.headers)
+
+    @app.get("/api/shots/{shot_id}/original")
+    def original(shot_id: int, store: Db, request: Request, v: str | None = None) -> Response:
+        """Size ``{"w", "h"}`` of the shot's full-resolution image (``preview?size=original``) as it is served,
+        upright, read from the file's headers: the UI lays out 100 % zoom by it before loading the image. ``null``
+        when it cannot be told without decoding (a RAW without an embedded preview). ``v`` as for ``preview``."""
+        src = preview_source(store, shot_id, request, "size", v)
+        with preview_errors():
+            size = previews.original_size(src.key, src.files)
+        body = {"w": size[0], "h": size[1]} if size else None
+        return JSONResponse(body, headers=src.headers)
 
     @app.patch("/api/shots/{shot_id}")
     def decide(shot_id: int, body: DecisionRequest, store: Db) -> dict[str, Any]:

@@ -13,6 +13,7 @@ from conftest import T0, save_jpeg, texture
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from karsija import previews
 from karsija.analysis import Shot, analyse_file
 from karsija.library import collect_shots, load_image, read_exif, source_file
 from karsija.previews import PreviewCache
@@ -123,3 +124,14 @@ def test_server_analyses_heic_and_retries_old_errors(tmp_path: Path) -> None:
 def test_heic_extension_is_recognised(tmp_path: Path, name: str) -> None:
     save_heic(tmp_path / name, T0)
     assert collect_shots(tmp_path) == [(str(tmp_path / name), [str(tmp_path / name)])]
+
+
+def test_heic_original_is_upright_at_full_size(tmp_path: Path) -> None:
+    src = tmp_path / "IMG_0005.HEIC"
+    save_heic(src, T0)
+    assert previews.original_size(str(src), [str(src)]) == (800, 1200)
+    dest = PreviewCache(tmp_path / "cache").get(str(src), [str(src)], "sig", previews.ORIGINAL)
+    assert dest.parent == tmp_path / "cache"  # decoded and cached, never the HEIC itself
+    with Image.open(dest) as img:
+        assert img.size == (800, 1200) and img.getexif().get(0x0112, 1) == 1
+        assert_upright(img)

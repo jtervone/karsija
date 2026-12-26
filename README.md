@@ -60,6 +60,9 @@ karsija scan ~/Kuvat --only 2025-06 --report ~/karsinta
 karsija scan --help                              # all options and thresholds
 
 karsija faces ~/Kuvat --only 2025-06             # try face-aware judging, see below
+
+karsija cache prune                              # cache size and what a prune would remove
+karsija cache prune --delete                     # remove the previews no current shot uses
 ```
 
 In a development checkout, prefix these with `uv run` (`uv run karsija serve ~/Kuvat`); `python -m karsija` works
@@ -113,14 +116,22 @@ under the grid **Toteutukset** lists the event's applies (see [Safety model](#sa
 ### Loupe
 
 Enter (or a double-click) opens the current shot in the **loupe** (`#/event/<id>/loupe/<shot>`): its 2560 px
-preview, fitted to the window (never enlarged). Z or a click zooms in to 100 % (one preview pixel per screen pixel)
-around the pointer; beside the image, around its nearest edge, and with Z while the pointer is off the image area,
-around the centre. Where 100 % would hardly enlarge the fitted image (a HiDPI screen), it zooms to one preview pixel
-per CSS pixel instead (200 % on a 2× screen); the corner label shows which. Where even that would not enlarge it
-(the image already shows whole at full size), the image does not zoom. Drag to pan, Z or a click again to fit. The
-zoom and the spot stay when moving to the next shot, so a burst can be compared zoomed in; until the next full
-preview has loaded, its grid preview stands in at the same place, labelled *ladataan…*. If the full preview cannot
-be made, the stage says so over the grid preview, which is too small to judge sharpness from.
+preview, fitted to the window (never enlarged past one original pixel per screen pixel). Z or a click zooms in to
+100 %: one pixel of the full-resolution image (the JPEG itself, or the RAW's embedded preview) per screen pixel, so
+slight misfocus or shake shows. The zoom is around the pointer; beside the image, around its nearest edge, and with
+Z while the pointer is off the image area, around the centre. Where 100 % would hardly enlarge the fitted image (a
+HiDPI screen), it zooms to one original pixel per CSS pixel instead (200 % on a 2× screen); the corner label shows
+which. Where even that would not enlarge it (the image already shows whole at full size), the image does not zoom.
+Drag to pan, Z or a click again to fit.
+
+The full-resolution image is loaded only once zoomed in, and let go when zooming out or moving to another shot;
+until it has loaded, the 2560 px preview stands in, enlarged to the same place, labelled *ladataan täyttä
+tarkkuutta…*. Its size comes from the file's headers beforehand, so the zoom does not jump when it arrives. An
+original no larger than the 2560 px preview is not loaded at all: the preview already has every pixel of it. If it
+cannot be loaded, the label says so and the preview stays. The zoom and the spot stay when moving to the next shot,
+so a burst can be compared zoomed in; until the next full preview has loaded, its grid preview stands in at the same
+place, labelled *ladataan…*. If the full preview cannot be made, the stage says so over the grid preview, which is
+too small to judge sharpness from.
 
 Beside the image: where the shot is among the shown ones (and which filters hide the others), your decision and
 stars, the automatic verdict with its suggestion and reason, the sharpness (in a group also as % of the group's
@@ -145,11 +156,19 @@ A click on the selected pane, or Z, zooms every pane in to the same spot: around
 otherwise around the centre of the selected pane (or, if its image would not enlarge, of the first one whose image
 would). One viewport drives them all, its centre as fractions of each image and its size as the length of the
 image's long edge, so the same spot shows at the same size even where the previews differ in size, shape or
-orientation. The zoom is 100 % of the pane zoomed in on (200 % on a 2× screen, as in the loupe), and each pane's
-label shows its own; a pane whose image would not enlarge stays fitted, labelled *sovitettu, ei suurennettavissa*.
+orientation. The zoom is 100 % of the pane zoomed in on: one pixel of its full-resolution image per screen pixel
+(200 % on a 2× screen, as in the loupe), and each pane's label shows its own; a pane whose image would not enlarge
+stays fitted, labelled *sovitettu, ei suurennettavissa*. Each zoomed-in pane loads its own full-resolution image as
+the loupe does, with its 2560 px preview standing in until then.
 Drag any zoomed pane to pan them all; a click on the selected pane or Z fits them again. The zoom stays while ← →
 move the selection; another group starts fitted. Previews load as in the loupe (the grid preview stands in, labelled
-*ladataan…*), and the panes just outside the four shown and the next group's first four load ahead.
+*ladataan…*), and the panes just outside the four shown and the next group's first four load ahead (their full
+previews only, never their full-resolution images).
+
+Memory: the browser holds a loaded image decoded, 4 bytes a pixel, so four zoomed-in panes of 24 MP shots take about
+400 MB (four 45 MP shots about 720 MB), one in the loupe about 100 MB. That is freed as the images are let go:
+zooming out, a pane leaving the four shown, or another group. Fitted, the panes hold only their previews (about
+17 MB each).
 
 Space accepts the group's suggestion and opens the next group with two or more shots shown (after the last one it
 stays and says how many shots are still without a decision; Space skips single shots); ↑ ↓ move between such
@@ -171,7 +190,7 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 | Space | accept the suggestion for the group's shots that have no decision yet (also those a filter hides) and go to the next group (in compare, the next group with two or more shots shown) |
 | Ctrl+Z | undo the last decision (a Space counts as one); again to go further back |
 | Enter, C | open the shot (in compare, the selected one) in the loupe, compare the group's shots |
-| Z | in the loupe and compare: zoom in (100 %, or 200 % on a 2× screen) around the pointer (or the centre; in compare, of the selected pane) / fit |
+| Z | in the loupe and compare: zoom in (100 % of the original, or 200 % on a 2× screen) around the pointer (or the centre; in compare, of the selected pane) / fit |
 | Esc | back to the grid; in the grid, closes the message under the toolbar, then Asetukset |
 | ? | all of these on the page |
 
@@ -271,7 +290,8 @@ name (`name` and `name.local`) and its addresses. Open the server by one of thes
 `--allow-host NAME` (repeatable). Any other name gets `400 tuntematon Host-otsake`, which lists the accepted names.
 
 Only image files inside the library root (and previews made from them) are served; `..`, absolute paths and
-symlinks that lead outside it are rejected. `--docs` is off by default because the `/docs` page loads Swagger UI
+symlinks that lead outside it are rejected. A shot's full-resolution image is served straight from the library only
+when it is an upright JPEG, after checking again that it resolves inside the root. `--docs` is off by default because the `/docs` page loads Swagger UI
 from cdn.jsdelivr.net.
 
 ## Calibrating thresholds
@@ -352,6 +372,7 @@ analysis and face detection time per shot. It writes nothing.
 |---|---|
 | Server database (analyses, decisions, thresholds, apply history) | `~/.local/share/karsija/<hash>.sqlite` (`$XDG_DATA_HOME/karsija/`), or `serve --db FILE` |
 | Preview cache | `~/.cache/karsija/previews/` (`$XDG_CACHE_HOME/karsija/previews/`), or `serve --previews DIR` |
+| Libraries that use a preview folder (for `cache prune`) | `<preview folder>/libraries/<hash>.json` |
 | Apply logs | `<event>/_karsitut/karsija-apply-<id>.json`, and in the server database |
 | Restored applies (created sidecars, changed sidecars, logs) | `~/.cache/karsija/undone/<id>/` (`$XDG_CACHE_HOME/karsija/undone/`) |
 | `scan` report and its database | the `--report` folder (default `./karsintaraportti`) |
@@ -375,7 +396,8 @@ karsija relocate /old/path/to/library /new/path/to/library
 ```
 
 This moves the old root's database to be the new root's. An empty database that `serve` already made for the new
-root is replaced; one with analyses, thresholds or applies is not. `serve --db FILE` uses any database directly, and
+root is replaced; one with analyses, thresholds or applies is not. The library's registration in the default preview folder
+follows, so `cache prune` does not wait for the old root to come back. `serve --db FILE` uses any database directly, and
 `serve` names the database of a library that is no longer there when it starts a new one.
 
 A renamed (or moved) event folder keeps its shots, decisions and applies, so an apply made before the rename can
@@ -385,9 +407,34 @@ listed or analysed. A copy does not take over the original's decisions, as the o
 anything carried over when two folders match equally well (a folder renamed and copied).
 
 Previews are made by the analysis as it goes (a missing one on the first request), one file per shot and size,
-typically 0.5–1 MB per shot. A preview is made again when a file of the shot changes. Old previews are not removed;
-the folder can be deleted at any time. `serve` warns at startup when the preview folder cannot be written, or when
-it is inside the library.
+typically 0.5–1 MB per shot. A full-resolution image for 100 % zoom is cached only when a shot is zoomed in and its
+file cannot be shown as it is (a turned JPEG, HEIC, PNG, TIFF, WebP or a RAW's embedded preview), 5–10 MB each for a
+24 MP shot. A preview is made again when a file of the shot changes, and the old one stays until
+`karsija cache prune` removes it (below); the folder can also be deleted at any time. `serve` warns at startup when
+the preview folder cannot be written, or when it is inside the library.
+
+### Pruning the preview cache
+
+`karsija cache prune` shows the size of the preview cache and how many previews no current shot uses: those of
+files that have changed since and of shots that are gone (including rejects moved into `_karsitut/`, which are
+made again if the apply is restored). It removes nothing unless given `--delete`. `--previews DIR` names the
+folder, as for `serve`.
+
+- **Libraries sharing the folder.** Every `serve` registers its library in `<preview folder>/libraries/`, and a
+  prune keeps every preview a shot of any registered library uses, whether the shot is found in the event folders
+  or in the library's server database. The output lists the libraries it counted. A library served only by a
+  karsija older than this command is not registered yet: name it (`karsija cache prune ~/Kuvat ~/Arkisto`, which
+  registers it on `--delete`) or start `serve` on it once.
+- **Unavailable libraries.** If a registered library is not there, or has no `YYYY/YYYY-MM-DD*` folders (an
+  unmounted disk often leaves an empty mount point), nothing is removed. Mount it, or if the library is gone for
+  good, `--forget ROOT` drops its registration and its previews with it.
+- **What is removed.** Only files at the top of the preview folder named as karsija names previews
+  (`<32 hex digits>-grid.jpg`, `…-full.jpg`, `…-original.jpg`), and the temporary files of previews whose writing was interrupted
+  over an hour ago. Subfolders, symlinks and other files are not touched. A prune refuses to run when the preview
+  folder and a library are inside one another, or when the preview folder is in `undone/`.
+- **While the server runs.** A prune can run at the same time: previews made in the minute before it started or
+  later are kept, so one the server has just made for a changed file is not removed. A preview it removes that is
+  needed after all is simply made again.
 
 ## `scan`
 
@@ -514,9 +561,17 @@ JPEG, never larger than the image it is made from. A RAW+JPEG pair is previewed 
 embedded preview (or a half-size conversion when it has none), which is often smaller than 2560 px, so `full` can
 be smaller too. Nearly all of a shot's cache space is the full size (see [Where data lives](#where-data-lives)).
 
+`size=original` returns the full-resolution image the previews are made from, for 100 % zoom: an upright JPEG is
+sent as it is from the library; anything else (a JPEG with an EXIF rotation, HEIC, PNG, TIFF, WebP, a RAW's
+embedded preview) is decoded at full size, turned upright and cached on the first request, at most two at a time
+(a 24 MP one peaks at about 190 MB of server memory while it is made). The analysis never makes it.
+`GET /api/shots/{id}/original` gives its size as served, `{"w": 6048, "h": 4024}`, read from the file's headers
+without decoding it, or `null` for a RAW without an embedded preview.
+
 Every shot in the JSON has a `preview` field with the URL of each size, e.g.
-`{"grid": "/api/shots/12/preview?size=grid&v=…", "full": "…"}`. Its `v` names the current version of the shot's
-files: the browser may keep that response for a year, and a changed file gets a new URL after the next analysis.
+`{"grid": "/api/shots/12/preview?size=grid&v=…", "full": "…", "original": "…"}`, and an `original_size` field with
+the URL of its size. Their `v` names the current version of the shot's files: the browser may keep that response
+for a year, and a changed file gets a new URL after the next analysis.
 Any other URL (no `v`, or an old one) is answered with `Cache-Control: no-cache`, so the browser asks again each
 time and gets `304 Not Modified` by the `ETag` while the files are unchanged.
 
@@ -530,6 +585,8 @@ written.
 ```sh
 curl -o grid.jpg 'localhost:8765/api/shots/1/preview?size=grid'
 curl -o full.jpg 'localhost:8765/api/shots/1/preview?size=full'
+curl -o original.jpg 'localhost:8765/api/shots/1/preview?size=original'
+curl localhost:8765/api/shots/1/original
 ```
 
 ## Development

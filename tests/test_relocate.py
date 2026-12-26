@@ -219,3 +219,22 @@ def test_relocate_does_not_replace_a_database_in_use(
 def test_relocate_needs_the_old_database(tmp_path: Path, data_home: Path) -> None:
     (tmp_path / "new").mkdir()
     assert main(["relocate", str(tmp_path / "old"), str(tmp_path / "new")]) == 1
+
+
+def test_relocate_moves_the_preview_registration(
+    tmp_path: Path, data_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from karsija import cache
+    from karsija.previews import default_cache_dir
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    src = make_db(old)
+    previews = default_cache_dir().resolve()
+    cache.register_library(previews, old.resolve(), src)
+    old.rename(new)
+    assert main(["relocate", str(old), str(new)]) == 0
+    assert [(lib.root, lib.db) for lib in cache.registered_libraries(previews)] == [
+        (new.resolve(), default_db_path(new))
+    ]

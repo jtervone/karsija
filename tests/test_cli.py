@@ -14,6 +14,7 @@ from conftest import BURST, EXPECTED, Library
 from fastapi.testclient import TestClient
 
 from karsija import cli as cli_mod
+from karsija.cache import registered_libraries
 from karsija.cli import bind_error, main
 from karsija.previews import default_cache_dir
 from karsija.store import default_db_path
@@ -218,6 +219,21 @@ def test_serve_warns_about_the_preview_dir(
         assert "on kirjaston sisällä" in capsys.readouterr().err
     finally:
         inside.rmdir()
+
+
+def test_serve_registers_its_library(
+    library: Library,
+    tmp_path: Path,
+    fake_uvicorn: list[dict[str, Any]],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    db, previews = tmp_path / "k.sqlite", tmp_path / "p"
+    assert main(["serve", str(library.root), "--no-browser", "--db", str(db), "--previews", str(previews)]) == 0
+    (reg,) = registered_libraries(previews)
+    assert (reg.root, reg.db) == (library.root.resolve(), db.resolve())
+    # a second start (or a second library) does not duplicate it
+    assert main(["serve", str(library.root), "--no-browser", "--db", str(db), "--previews", str(previews)]) == 0
+    assert len(registered_libraries(previews)) == 1
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "::", "example.local"])
