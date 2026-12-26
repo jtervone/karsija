@@ -293,6 +293,13 @@ class SettingsRequest(BaseModel):
     sim_keep: float | None = Field(default=None, ge=0, le=1)
 
 
+class AcceptRequest(BaseModel):
+    """``ids``: accept only these shots of the event (those the confirmation counted); left out, every shot."""
+
+    model_config = ConfigDict(extra="forbid")
+    ids: list[int] | None = Field(default=None, max_length=100_000)
+
+
 class DecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     user_verdict: Literal["keep", "reject"] | None = None
@@ -834,6 +841,31 @@ def create_app(
         if not rows:
             raise HTTPException(404, "ryhmää ei ole")
         changes = [(sid, SUGGESTION[v], UNSET) for sid, v, decided in rows if v in SUGGESTION and decided is None]
+        if not changes:
+            return {"batch": None, "shots": []}
+        batch = store.decide(changes)
+        return {"batch": batch, "shots": shots_by_id(store, [c[0] for c in changes])}
+
+    @app.post("/api/events/{event_id}/accept")
+    def accept_event(event_id: int, store: Db, body: AcceptRequest | None = None) -> dict[str, Any]:
+        """Accept the suggested keep/reject for every shot of the event that has no decision yet (Hyväksy loput),
+        as one undoable batch; with ``ids``, only for those of them.
+
+        Shots already decided keep their decision, and shots that could not be analysed (no suggestion) stay
+        undecided. Nothing in the library is touched. ``batch`` is null when nothing was left to decide.
+        """
+        store.begin_write()  # what is read here is what gets decided
+        if store.db.execute("SELECT 1 FROM events WHERE id = ?", (event_id,)).fetchone() is None:
+            raise HTTPException(404, "tapahtumaa ei ole")
+        rows = store.db.execute(
+            "SELECT id, auto_verdict FROM shots "
+            "WHERE event_id = ? AND state = 'present' AND user_verdict IS NULL ORDER BY id",
+            (event_id,),
+        ).fetchall()
+        wanted = None if body is None or body.ids is None else set(body.ids)
+        changes = [
+            (sid, SUGGESTION[v], UNSET) for sid, v in rows if v in SUGGESTION and (wanted is None or sid in wanted)
+        ]
         if not changes:
             return {"batch": None, "shots": []}
         batch = store.decide(changes)

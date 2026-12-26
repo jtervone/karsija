@@ -89,7 +89,9 @@ export function ShortcutHelp({ onClose }) {
       <h2>Pikanäppäimet</h2>
       <dl>${SHORTCUTS.map(([keys, text]) => html`<dt><kbd>${keys}</kbd></dt><dd>${text}</dd>`)}</dl>
       <p class="muted">Kortin väri on automaattinen arvio, merkki kortin kulmassa oma päätöksesi. Klikkaus valitsee
-        kuvan, kaksoisklikkaus avaa sen.</p>
+        kuvan, kaksoisklikkaus avaa sen. Ruudukon <b>Hyväksy loput</b> hyväksyy kerralla ehdotuksen kaikille
+        tapahtuman kuville, joilla ei vielä ole päätöstä (myös suodattimen piilottamille), yhteenvedon jälkeen;
+        Ctrl+Z kumoaa sen kerralla.</p>
       <button ref=${close} onClick=${onClose}>Sulje</button>
     </section>
   </div>`;

@@ -1,4 +1,5 @@
 // Event views: the Tapahtuma grid, the loupe and the compare view, which share its keys and decisions.
+import { AcceptDialog } from './accept.js';
 import { ApplyDialog, ApplyHistory } from './apply.js';
 import { Compare, MAX_PANES, bestFirst, comparable, comparableGroup, stepWithin } from './compare.js';
 import { Grid, groupBest } from './grid.js';
@@ -124,6 +125,7 @@ export function EventView({ route, version: jobsVersion }) {
   const [help, setHelp] = useState(false);
   const [applying, setApplying] = useState(false);
   const [applyRunning, setApplyRunning] = useState(false);
+  const [accepting, setAccepting] = useState(false);     // the Hyväksy loput dialog
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoAdvance, toggleAutoAdvance] = useAutoAdvance();
   const changed = useCallback(() => setApplied((n) => n + 1), []);
@@ -138,7 +140,12 @@ export function EventView({ route, version: jobsVersion }) {
       + 'uudelleen.');
   }, [review.notify]);
 
-  useEffect(() => { setCursor(null); setApplying(false); undoHint.current = false; }, [eventId]);
+  useEffect(() => {
+    setCursor(null);
+    setApplying(false);
+    setAccepting(false);
+    undoHint.current = false;
+  }, [eventId]);
 
   // What is shown changes when the filters change or the event reloads, not with each decision: a shot decided
   // under "Vain tarkastamattomat" (or "Vain hylätyt", "Vain pidetyt") stays until then, so the cursor does not jump
@@ -235,6 +242,12 @@ export function EventView({ route, version: jobsVersion }) {
   };
 
   useKeys((action) => {
+    if (accepting) {
+      // as under Toteuta: the dialog's buttons keep Space and Enter, Esc closes it
+      if (action.type !== 'back') return false;
+      setAccepting(false);
+      return true;
+    }
     if (applying) {
       // the dialog's buttons keep Space and Enter; nothing is decided under it
       if (action.type !== 'back') return false;
@@ -333,6 +346,15 @@ export function EventView({ route, version: jobsVersion }) {
   });
 
   const ev = data?.event;
+  const shownIds = useMemo(() => new Set(order.ids), [order]);
+  const filtered = Object.keys(FILTERS).some((key) => filters[key]);
+  const acceptRest = (summary) => {
+    setAccepting(false);
+    if (!review.acceptAll([...summary.keep, ...summary.reject])) return;
+    undoHint.current = false;            // the next Ctrl+Z undoes this, as the dialog said
+    review.notify(`Hyväksytty: pidetään ${fmt(summary.keep.length)}, hylätään ${fmt(summary.reject.length)}. `
+      + 'Ctrl+Z kumoaa koko hyväksynnän; Toteuta vie päätökset kirjastoon.');
+  };
   const toggle = (key) => {
     const next = toggleFilter(filters, key);
     setFilters(next.filters);
@@ -363,6 +385,9 @@ export function EventView({ route, version: jobsVersion }) {
         ${route.view === 'event' && ev && html`<button aria-pressed=${settingsOpen}
           onClick=${() => setSettingsOpen((o) => !o)} title="Ryhmittelyn ja arvioinnin rajat, terävyysjakauma">
           Asetukset</button>`}
+        ${route.view === 'event' && ev && shots.size > 0 && html`<button onClick=${() => setAccepting(true)}
+          title="Hyväksy ehdotus kaikille tapahtuman kuville, joilla ei vielä ole päätöstä (ensin yhteenveto)">
+          Hyväksy loput</button>`}
         ${route.view === 'event' && ev && shots.size > 0 && html`<button
           onClick=${() => setApplying(true)} title="Siirrä hylätyt kuvat karsittuihin ja kirjoita päätökset XMP:hen">
           Toteuta</button>`}
@@ -410,6 +435,8 @@ export function EventView({ route, version: jobsVersion }) {
     ${data && route.view === 'event' && html`<${ApplyHistory} eventId=${eventId} version=${version}
       onChanged=${changed} />`}
     ${help && html`<${ShortcutHelp} onClose=${() => setHelp(false)} />`}
+    ${accepting && ev && html`<${AcceptDialog} ev=${ev} shots=${shots} shown=${shownIds} filtered=${filtered}
+      settled=${review.settled} onConfirm=${acceptRest} onClose=${() => setAccepting(false)} />`}
     ${applying && ev && html`<${ApplyDialog} ev=${ev} settled=${review.settled} onClose=${() => setApplying(false)}
       onChanged=${changed} onRunning=${setApplyRunning} onDone=${applyDone} onShowRejected=${showRejected} />`}
   </main>`;

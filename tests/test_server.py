@@ -325,6 +325,65 @@ def test_group_accept_unknown_group(clean: Server) -> None:
     assert clean.client.post(f"/api/groups/{clean.event_id}/999/accept", headers=JSON).status_code == 404
 
 
+def test_event_accept_decides_the_rest_as_one_batch(clean: Server) -> None:
+    client, shots = clean.client, clean.shots()
+    client.patch(f"/api/shots/{shots['motion.jpg']['id']}", json={"user_verdict": "keep"})  # suggested reject
+    client.patch(f"/api/shots/{shots[BURST[1]]['id']}", json={"rating": 4})
+    db = sqlite3.connect(clean.db)
+    db.execute("UPDATE shots SET group_id = NULL, auto_verdict = 'error' WHERE id = ?", (shots["sharp.jpg"]["id"],))
+    db.commit()
+    try:
+        resp = client.post(f"/api/events/{clean.event_id}/accept", json={}, headers=JSON)
+    finally:
+        db.execute(
+            "UPDATE shots SET group_id = ?, auto_verdict = ? WHERE id = ?",
+            (shots["sharp.jpg"]["group_id"], shots["sharp.jpg"]["auto_verdict"], shots["sharp.jpg"]["id"]),
+        )
+        db.commit()
+        db.close()
+    assert resp.status_code == 200
+    after = {s["name"]: s["user_verdict"] for s in resp.json()["shots"]}
+    suggestion = {"best": "keep", "keep": "keep", "similar": "reject", "blurry": "reject"}
+    expected = {n: suggestion[s["auto_verdict"]] for n, s in shots.items()}
+    for n in ("motion.jpg", BURST[1], "sharp.jpg"):  # decided by hand, or could not be analysed
+        del expected[n]
+    assert after == expected
+    now = clean.shots()
+    assert (now["motion.jpg"]["user_verdict"], now[BURST[1]]["rating"]) == ("keep", 4)
+    assert now["sharp.jpg"]["user_verdict"] is None
+
+    undone = client.post("/api/decisions/undo", headers=JSON).json()
+    assert undone["batch"] == resp.json()["batch"]
+    assert {s["name"] for s in undone["shots"]} == set(expected)  # one undo takes it all back
+    now = clean.shots()
+    assert {n for n, s in now.items() if s["user_verdict"] is not None} == {"motion.jpg", BURST[1]}
+    assert client.post(f"/api/events/{clean.event_id}/accept", json={}, headers=JSON).json()["batch"] is not None
+
+
+def test_event_accept_only_the_given_shots(clean: Server) -> None:
+    client, shots = clean.client, clean.shots()
+    ids = [shots["defocus.jpg"]["id"], shots[BURST[0]]["id"]]
+    client.patch(f"/api/shots/{ids[1]}", json={"user_verdict": "reject"})  # decided since the summary: left alone
+    resp = client.post(f"/api/events/{clean.event_id}/accept", json={"ids": [*ids, 99999]}, headers=JSON)
+    assert [(s["name"], s["user_verdict"]) for s in resp.json()["shots"]] == [("defocus.jpg", "reject")]
+    assert sum(s["user_verdict"] is not None for s in clean.shots().values()) == 2
+    resp = client.post(f"/api/events/{clean.event_id}/accept", json={"ids": ids}, headers=JSON)
+    assert resp.json() == {"batch": None, "shots": []}
+
+
+def test_event_accept_touches_no_library_file(clean: Server) -> None:
+    before = {p: p.stat().st_mtime_ns for p in clean.root.rglob("*") if not p.is_symlink()}
+    assert clean.client.post(f"/api/events/{clean.event_id}/accept", json={}, headers=JSON).status_code == 200
+    assert {p: p.stat().st_mtime_ns for p in clean.root.rglob("*") if not p.is_symlink()} == before
+
+
+@pytest.mark.parametrize("body", [{"ids": "x"}, {"ids": [1], "other": 1}])
+def test_event_accept_validation(clean: Server, body: dict[str, Any]) -> None:
+    assert clean.client.post("/api/events/99999/accept", json={}, headers=JSON).status_code == 404
+    assert clean.client.post(f"/api/events/{clean.event_id}/accept", json=body, headers=JSON).status_code == 422
+    assert all(s["user_verdict"] is None for s in clean.shots().values())
+
+
 def test_library_counts_reviewed(clean: Server) -> None:
     clean.client.patch(f"/api/shots/{clean.shots()['sharp.jpg']['id']}", json={"user_verdict": "keep"})
     ev = clean.client.get("/api/library").json()["years"][0]["events"][0]
@@ -458,6 +517,7 @@ def test_snapshot_is_taken_after_subscribing() -> None:
     [
         ("POST", "/api/decisions/undo", None),
         ("POST", "/api/groups/{event}/{group}/accept", None),
+        ("POST", "/api/events/{event}/accept", {}),
         ("PATCH", "/api/shots/{shot}", {"user_verdict": "reject"}),
         ("POST", "/api/analyse", {"scope": "all"}),
     ],
