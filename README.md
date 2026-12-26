@@ -325,6 +325,14 @@ Judging:
   *similar*, suggested for rejection. With `sim_keep` above 0, a shot at least this fraction of the best's
   sharpness is suggested to keep instead (e.g. 0.95 keeps shots within 5 % of the best). 0 keeps only the best.
 
+Exposure can pick the best too, from the clipping already measured (blown highlights plus crushed shadows, as a
+share of the frame; nothing is analysed again): among the shots of a group at least 95 % as sharp as the sharpest,
+the least clipped one is *best* if it clips at least 2 percentage points less than the sharpest. A clearly sharper
+shot (the others under 95 % of it) still wins however much it clips, a small difference in clipping does not override
+sharpness, and a blurry shot never wins on exposure over one that is not. When exposure decided, the best's reason
+ends *valotus ratkaisi* with its clipping, and a sharper shot that lost says *ryhmän parhaan valotus on parempi*
+with both shots' clipping, never that the best is sharper. These limits are fixed, not thresholds.
+
 A shot is blurry when it is under either line, so the higher line decides. In the histogram the part of each bar
 under it (the shots judged blurry) is red and the caption counts them; the lines move while the sliders do. A good
 start: look at an event you know, and move `abs_blur` and `rel_blur` until the red part is the shots you would
@@ -349,12 +357,13 @@ area (people far behind), are left out; a shot's *face sharpness* is the mean sh
 over its box like a tile.
 
 In a group where **every** shot has a face, the best is the one with the sharpest faces, among the shots that are
-not blurry; `sim_keep` and the *% of the best* in the reasons then compare face sharpness too. Blurry is still
-judged by the whole frame (the thresholds above are calibrated on it), and a group where the detector missed the
-face in even one shot is judged by the frame, as are single shots and events without faces: exactly as without a
-model. When the faces picked another best than the frame would have, the grid's and Vertailu's cards show ☺ before
-the verdict, the best's reason ends *kasvot ratkaisivat* and the others' reasons say *ryhmän parhaan kasvot ovat
-terävämmät*; the loupe's **Kasvot** row shows the number of faces, their sharpness and whether they decided.
+not blurry; the exposure rule above, `sim_keep` and the *% of the best* in the reasons then compare face sharpness
+too. Blurry is still judged by the whole frame (the thresholds above are calibrated on it), and a group where the
+detector missed the face in even one shot is judged by the frame, as are single shots and events without faces:
+exactly as without a model. When the faces picked another best than the frame would have, the grid's and Vertailu's
+cards show ☺ before the verdict, the best's reason ends *kasvot ratkaisivat* and the others' reasons say *ryhmän
+parhaan kasvot ovat terävämmät*; the loupe's **Kasvot** row shows the number of faces, their sharpness and whether
+they decided.
 
 The model is not bundled yet: put `face_detection_yunet_2023mar.onnx` in `karsija/models/` (see its
 [README](karsija/models/README.md); MIT licence, about 230 kB) or point `$KARSIJA_FACE_MODEL` at it. Without it no

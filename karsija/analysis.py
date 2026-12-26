@@ -26,6 +26,12 @@ DEFAULT_SETTINGS: dict[str, float] = {
     "sim_keep": 0.0,  # keep a group member whose sharpness >= this x the best (0 = only the best)
 }
 
+# Exposure as a tie-breaker that is not only for exact ties: among the shots of a group at least EXPOSURE_CLOSE x as
+# sharp as the sharpest, the least clipped one is best if it clips at least EXPOSURE_MARGIN (a fraction of the
+# frame, highlights + shadows) less than the sharpest.
+EXPOSURE_CLOSE = 0.95
+EXPOSURE_MARGIN = 0.02
+
 
 # --------------------------------------------------------------------------- #
 # Data
@@ -222,6 +228,11 @@ def judge(shots: list[Shot], abs_blur: float, rel_blur: float, sim_keep: float) 
         by_face = bool(best.face_rank)
         score = (lambda s: s.face_sharp) if by_face else (lambda s: s.sharp)
         top = score(best) or 1.0
+        best_blurry = is_blurry(best, abs_blur, rel_blur, median)
+        # if a shot as blurry as the best is sharper than it, exposure picked the best (see rank_by_face)
+        by_exposure = any(
+            score(s) > score(best) for s in members if is_blurry(s, abs_blur, rel_blur, median) == best_blurry
+        )
         for s in members:
             blurry = is_blurry(s, abs_blur, rel_blur, median)
             if s is best:
@@ -233,24 +244,47 @@ def judge(shots: list[Shot], abs_blur: float, rel_blur: float, sim_keep: float) 
                     s.reason = f"{len(members)} samankaltaista" if len(members) > 1 else ""
                     if best.face_rank == "decided":
                         s.reason += ", kasvot ratkaisivat"
-                    elif by_face:
+                    elif by_face and not by_exposure:
                         s.reason += ", myös kasvot terävimmät"
+                    if by_exposure:
+                        s.reason += f", valotus ratkaisi (leikkautunut {clipped(s):.0%})"
             elif blurry:
                 s.verdict = "blurry"
                 s.reason = f"terävyys {s.sharp:.0f} (kansion mediaani {median:.0f})"
             elif sim_keep and score(s) >= sim_keep * score(best):
                 # nearly as good as the best – keep for a human to decide
                 s.verdict = "keep"
-                what = (
-                    "kasvot lähes yhtä terävät kuin ryhmän parhaalla"
-                    if by_face
-                    else "lähes yhtä terävä kuin ryhmän paras"
-                )
-                s.reason = f"{what} ({score(s) / top:.0%})"
+                if score(s) >= score(best) and clipped(s) > clipped(best):
+                    what = "kasvot yhtä terävät tai terävämmät" if by_face else "yhtä terävä tai terävämpi"
+                    s.reason = f"{what} mutta {worse_exposure(s, best, f'{score(s) / top:.0%}')}"
+                else:
+                    what = (
+                        "kasvot lähes yhtä terävät kuin ryhmän parhaalla"
+                        if by_face
+                        else "lähes yhtä terävä kuin ryhmän paras"
+                    )
+                    s.reason = f"{what} ({score(s) / top:.0%})"
             else:
                 s.verdict = "similar"
-                what = "ryhmän parhaan kasvot ovat terävämmät" if by_face else "ryhmän paras on terävämpi"
-                s.reason = f"{what} ({score(s) / top:.0%} parhaasta)"
+                if score(s) >= score(best) and clipped(s) > clipped(best):
+                    # as sharp or sharper: the best won by exposure, never claim it is sharper
+                    s.reason = worse_exposure(s, best, f"{score(s) / top:.0%} parhaasta")
+                elif score(s) >= score(best):
+                    what = "kasvot yhtä terävät kuin ryhmän parhaalla" if by_face else "yhtä terävä kuin ryhmän paras"
+                    s.reason = f"{what} ({score(s) / top:.0%} parhaasta)"
+                else:
+                    what = "ryhmän parhaan kasvot ovat terävämmät" if by_face else "ryhmän paras on terävämpi"
+                    s.reason = f"{what} ({score(s) / top:.0%} parhaasta)"
+
+
+def clipped(s: Shot) -> float:
+    """Fraction of the frame clipped: blown highlights plus crushed shadows."""
+    return s.clip_hi + s.clip_lo
+
+
+def worse_exposure(s: Shot, best: Shot, share: str) -> str:
+    """Reason text for a shot that lost to the best on exposure, not sharpness; ``share`` is its sharpness share."""
+    return f"ryhmän parhaan valotus on parempi ({share}, leikkautunut {clipped(s):.0%}, parhaalla {clipped(best):.0%})"
 
 
 def is_blurry(s: Shot, abs_blur: float, rel_blur: float, median: float) -> bool:
@@ -261,18 +295,20 @@ def is_blurry(s: Shot, abs_blur: float, rel_blur: float, median: float) -> bool:
 def rank_by_face(members: list[Shot], abs_blur: float, rel_blur: float, median: float) -> None:
     """Sort a group best first and set its ``face_rank``.
 
-    Without faces the best is the sharpest frame (fewest clipped pixels on a tie). When every shot of a group of
-    more than one has a face, the best is the one whose faces are sharpest, among the shots that are not blurry if
-    any is not: a portrait with a sharp background and a soft face no longer wins. ``face_rank`` tells whether the
-    faces picked another best than the frame would have (``decided``) or the same one (``agreed``).
+    Without faces the best is the sharpest frame, unless a nearly as sharp one is clearly better exposed (see
+    ``prefer_exposure``). When every shot of a group of more than one has a face, the best is the one whose faces
+    are sharpest (by the same exposure rule), among the shots that are not blurry if any is not: a portrait with a
+    sharp background and a soft face no longer wins. ``face_rank`` tells whether the faces picked another best than
+    the frame would have (``decided``) or the same one (``agreed``).
     """
 
     def order(metric: Callable[[Shot], float]) -> list[Shot]:
-        return sorted(
+        ranked = sorted(
             members,
-            key=lambda s: (not is_blurry(s, abs_blur, rel_blur, median), metric(s), -(s.clip_hi + s.clip_lo)),
+            key=lambda s: (not is_blurry(s, abs_blur, rel_blur, median), metric(s), -clipped(s)),
             reverse=True,
         )
+        return prefer_exposure(ranked, metric, lambda s: is_blurry(s, abs_blur, rel_blur, median))
 
     by_frame = order(lambda s: s.sharp)
     rank = ""
@@ -283,3 +319,18 @@ def rank_by_face(members: list[Shot], abs_blur: float, rel_blur: float, median: 
     members[:] = ranked
     for s in members:
         s.face_rank = rank
+
+
+def prefer_exposure(ranked: list[Shot], metric: Callable[[Shot], float], blurry: Callable[[Shot], bool]) -> list[Shot]:
+    """Move the least clipped of the shots nearly as sharp as ``ranked[0]`` to the front if it is clearly less clipped.
+
+    Only shots as blurry as the sharpest (normally: not blurry) and at least ``EXPOSURE_CLOSE`` x its ``metric``
+    compete, and the winner must clip at least ``EXPOSURE_MARGIN`` of the frame less, so a clearly sharper shot still
+    wins and a small difference in clipping does not override sharpness.
+    """
+    first = ranked[0]
+    close = [s for s in ranked if blurry(s) == blurry(first) and metric(s) >= EXPOSURE_CLOSE * metric(first)]
+    pick = min(close, key=clipped)  # ties keep the sharper, as ``close`` is in ranked order
+    if clipped(pick) <= clipped(first) - EXPOSURE_MARGIN:
+        return [pick, *(s for s in ranked if s is not pick)]
+    return ranked
