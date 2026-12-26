@@ -226,7 +226,7 @@ In `karsija serve`:
   restoring moves the files back and sets the sidecars the apply created aside in `~/.cache/karsija/undone/`.
 - **Decisions live only in the server's database** until you apply them. Reviewing, analysing and changing the
   thresholds never touch the library; the server writes into it only when an event is applied (Toteuta) or
-  restored (Palauta karsitut).
+  restored (Palauta karsitut, or single shots from Karsitut).
 - **Only reviewed shots are applied.** Shots without a decision of your own (keep or reject) are never touched,
   whatever their automatic verdict. Stars count as a keep, so a shot you gave stars is always applied.
 - **Rejects go to `_karsitut/`** in the event folder, together with their RAW, JPEG and sidecars.
@@ -294,7 +294,9 @@ valitut** restores the selected shots on their own, without undoing the rest of 
   Palauta karsitut would do for them: a sidecar the apply created moves into `~/.cache/karsija/undone/<id>/`, and one
   changed since the apply is copied there before its earlier content is written back. Nothing is deleted.
 - Nothing is overwritten. If a file of a shot is in the event folder again under the same name (or a moved file is
-  found nowhere), the restore says which and changes nothing, for any of the selected shots.
+  found nowhere), the restore says which and changes nothing, for any of the selected shots. A shot with a moved
+  file found nowhere is marked *puuttuu* and cannot be selected (Palauta karsitut brings back the files it finds).
+- Sidecars set aside are named with their folder in the message (*Kansio: …*).
 - The shot's reject decision is cleared: it is back in the grid without a decision (and with sidecars as before the
   apply), so the next Toteuta leaves it alone until you decide again. Ctrl+Z does not bring the reject back.
 - It is logged: the operations restored are marked with the time in the server's database and in the apply's JSON

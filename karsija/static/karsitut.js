@@ -2,6 +2,12 @@
 import { api, useApi } from './api.js';
 import { fmt, html, useEffect, useState } from './ui.js';
 
+/** The folder of a path: `/a/b/c.xmp` -> `/a/b`. */
+const parent = (path) => path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || '/';
+
+/** A moved shot whose files are all found: only those can be restored (one missing file refuses the batch). */
+export const restorable = (shot) => shot.missing.length === 0;
+
 const UNITS = ['t', 'kt', 'Mt', 'Gt', 'Tt'];
 
 /** Bytes for reading: `512 t`, `1,5 Mt`, `12 Gt` (one decimal below 10). */
@@ -23,8 +29,9 @@ export function movedSummary(data) {
 }
 
 /**
- * The answer of a restore of single shots as a message: `{ text, warn }`.
- * `Palautettu 2 kuvaa. Niillä ei enää ole päätöstä: …`
+ * The answer of a restore of single shots as a message: `{ text, dir, warn }`.
+ * `Palautettu 2 kuvaa sivutiedostoineen. Kuvilla ei enää ole päätöstä, …`. `dir`: the folder the first sidecar
+ * kept went to, null when none was kept.
  */
 export function restoreShotsText(res) {
   const n = res.restored.length;
@@ -39,7 +46,8 @@ export function restoreShotsText(res) {
     parts.push(`${fmt(res.created.length)} ${res.created.length === 1 ? 'toteutuksen luoma XMP siirrettiin'
       : 'toteutuksen luomaa XMP:tä siirrettiin'} talteen.`);
   }
-  return { text: parts.join(' '), warn: false };
+  const kept = res.changed[0] ?? res.created[0];
+  return { text: parts.join(' '), dir: kept ? parent(kept) : null, warn: false };
 }
 
 /**
@@ -55,10 +63,10 @@ export function Karsitut({ eventId, version, onChanged }) {
   const [message, setMessage] = useState(null);
 
   useEffect(() => { setSelected(new Set()); setConfirming(false); setMessage(null); }, [eventId]);
-  // a shot restored (or moved back by its apply's restore) cannot stay selected
+  // a shot restored (or moved back by its apply's restore), or one whose file has gone, cannot stay selected
   useEffect(() => {
     if (!data) return;
-    const ids = new Set(data.shots.map((s) => s.id));
+    const ids = new Set(data.shots.filter(restorable).map((s) => s.id));
     setSelected((sel) => new Set([...sel].filter((id) => ids.has(id))));
   }, [data]);
 
@@ -85,10 +93,11 @@ export function Karsitut({ eventId, version, onChanged }) {
   };
 
   const shown = message && html`<p class=${`restore-message ${message.error ? 'error' : message.warn ? 'warn' : 'muted'}`}
-    role="status">${message.text}</p>`;
+    role="status">${message.text}${message.dir && html` Kansio: <code>${message.dir}</code>`}</p>`;
   if (error) return html`<p class="error">Karsittuja kuvia ei voi ladata: ${error}</p>`;
   if (!data || data.shots.length === 0) return shown;
-  const all = data.shots.length > 0 && data.shots.every((s) => selected.has(s.id));
+  const choosable = data.shots.filter(restorable);
+  const all = choosable.length > 0 && choosable.every((s) => selected.has(s.id));
   const n = selected.size;
   return html`<section class="karsitut">
     <details>
@@ -97,8 +106,8 @@ export function Karsitut({ eventId, version, onChanged }) {
         paikalleen RAW- ja JPEG-tiedostoineen ja XMP:t ennallaan; toteutuksen muut kuvat voi edelleen palauttaa
         Toteutukset-listasta. Mitään ei poisteta eikä korvata.</p>
       <div class="karsitut-bar">
-        <label><input type="checkbox" checked=${all}
-          onChange=${() => setSelected(all ? new Set() : new Set(data.shots.map((s) => s.id)))} /> Valitse kaikki</label>
+        <label><input type="checkbox" checked=${all} disabled=${busy || choosable.length === 0}
+          onChange=${() => setSelected(all ? new Set() : new Set(choosable.map((s) => s.id)))} /> Valitse kaikki</label>
         ${confirming
           ? html`<span class="confirm">Palautetaanko ${fmt(n)} ${n === 1 ? 'kuva' : 'kuvaa'} paikalleen?
               <button class="primary" disabled=${busy} onClick=${restore}>${busy ? 'Palautetaan…' : 'Palauta'}</button>
@@ -111,10 +120,11 @@ export function Karsitut({ eventId, version, onChanged }) {
         <label>
           <img src=${s.preview.grid} alt=${s.name} loading="lazy" decoding="async" />
           <span class="moved-name"><input type="checkbox" checked=${selected.has(s.id)} onChange=${() => toggle(s.id)}
-            disabled=${busy} /> ${s.name}</span>
+            disabled=${busy || !restorable(s)} /> ${s.name}</span>
           <span class="muted">${fmtSize(s.size)}, ${fmt(s.moved_files.length)} ${s.moved_files.length === 1
             ? 'tiedosto' : 'tiedostoa'}</span>
-          ${s.missing.length > 0 && html`<span class="warn">puuttuu: ${s.missing.join(', ')}</span>`}
+          ${s.missing.length > 0 && html`<span class="warn">puuttuu: ${s.missing.join(', ')}; kuvaa ei voi palauttaa
+            yksin, mutta Palauta karsitut palauttaa sen löytyvät tiedostot</span>`}
         </label>
       </li>`)}</ul>
     </details>

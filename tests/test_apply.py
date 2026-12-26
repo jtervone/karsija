@@ -732,7 +732,8 @@ def test_api_moved_shots_with_previews_and_restore(lib: Lib, tmp_path: Path) -> 
         event = client.get(f"/api/events/{lib.event_id}").json()
         shot = next(s for g in event["groups"] for s in g["shots"] if s["name"] == "a.jpg")
         assert shot["user_verdict"] is None
-        assert post(client, url, {"shot_ids": [a["id"]]}).status_code == 409
+        again = post(client, url, {"shot_ids": [a["id"]]})  # a second tab: named by its file, not its id
+        assert again.status_code == 409 and "a.jpg" in again.json()["detail"]
         history = client.get(f"/api/events/{lib.event_id}/applies").json()["applies"]
         assert history[0]["shots_restored"] == 1
         assert post(client, f"/api/applies/{history[0]['id']}/restore").status_code == 200

@@ -708,15 +708,15 @@ def create_app(
         with apply_lock:
             ids = list(dict.fromkeys(body.shot_ids))
             found = {
-                r[0]: r[1]
+                r[0]: (r[1], Path(r[2]).name)
                 for r in store.db.execute(
-                    f"SELECT id, event_id FROM shots WHERE id IN ({', '.join('?' * len(ids))})", tuple(ids)
+                    f"SELECT id, event_id, key FROM shots WHERE id IN ({', '.join('?' * len(ids))})", tuple(ids)
                 )
             }
             if missing := [i for i in ids if i not in found]:
                 raise HTTPException(404, f"kuvaa ei ole: {', '.join(map(str, missing))}")
-            if other := [i for i in ids if found[i] != event_id]:
-                raise HTTPException(409, f"kuva ei kuulu tapahtumaan: {', '.join(map(str, other))}")
+            if other := [found[i][1] for i in ids if found[i][0] != event_id]:
+                raise HTTPException(409, f"kuva ei kuulu tapahtumaan: {', '.join(other)}")
             try:
                 result = applies.restore_shots(store, root, ids, undone)
             except LookupError as e:

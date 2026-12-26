@@ -684,12 +684,15 @@ def restore_shots(store: Store, root: Path, shot_ids: list[int], undone_dir: Pat
     rel = _rel(root)
     plans: list[tuple[int, int, list[RevOp]]] = []
     for shot_id in dict.fromkeys(shot_ids):
-        row = store.db.execute("SELECT state FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        row = store.db.execute("SELECT state, key FROM shots WHERE id = ?", (shot_id,)).fetchone()
         if row is None:
             raise LookupError(f"kuvaa {shot_id} ei ole")
         found = _moving_apply(store, shot_id) if row[0] == "moved" else None
         if found is None:
-            raise ApplyConflict(f"kuva {shot_id} ei ole karsittu toteutuksella, jonka voi palauttaa")
+            # likely restored already (another tab): named by its file, which the user knows
+            raise ApplyConflict(
+                f"{Path(row[1]).name} ei ole karsittu toteutuksella, jonka voi palauttaa; onko se jo palautettu?"
+            )
         _check_ops(root, found[1])
         if missing := [
             rel(op.dst)

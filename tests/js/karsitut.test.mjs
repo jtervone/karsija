@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { applyText } from '../../karsija/static/apply.js';
-import { fmtSize, movedSummary, restoreShotsText } from '../../karsija/static/karsitut.js';
+import { fmtSize, movedSummary, restorable, restoreShotsText } from '../../karsija/static/karsitut.js';
 
 test('sizes are told in decimal units, with one decimal below ten', () => {
   assert.equal(fmtSize(0), '0 t');
@@ -32,4 +32,15 @@ test('an apply in the history counts the shots restored from Karsitut until it i
   assert.equal(applyText(a), 'siirretty 3 kuvaa, kirjoitettu 3 XMP:tä, 1 kuva palautettu erikseen');
   assert.equal(applyText({ ...a, status: 'undone' }), 'siirretty 3 kuvaa, kirjoitettu 3 XMP:tä');
   assert.equal(applyText({ ...a, shots_restored: 0 }), 'siirretty 3 kuvaa, kirjoitettu 3 XMP:tä');
+});
+
+test('a restore that kept sidecars names their folder', () => {
+  assert.equal(restoreShotsText({ restored: [3], created: [], changed: [] }).dir, null);
+  const res = { restored: [3], created: ['/u/7/2025/e/e.xmp'], changed: ['/u/7/2025/e/a.xmp'] };
+  assert.equal(restoreShotsText(res).dir, '/u/7/2025/e');
+});
+
+test('a shot with a moved file found nowhere cannot be chosen', () => {
+  assert.equal(restorable({ missing: [] }), true);
+  assert.equal(restorable({ missing: ['2025/e/_karsitut/a.jpg'] }), false);
 });
