@@ -379,10 +379,32 @@ analysis and face detection time per shot. It writes nothing.
 
 `<hash>` is the first 16 hex digits of the SHA-256 of the resolved library root, so every library gets its own
 database. It is separate from the `scan` command's `karsija.sqlite`, so the server's first analysis repeats the work
-even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 5), after which an
+even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 6), after which an
 older karsija can no longer open it. Events analysed before schema 3 count as analysed, at the end of the last
 finished analysis job that covered them (with no time shown when there is none). Shots whose files have disappeared
 are left out of the event; if they come back, their decisions are still there.
+
+### Moving the library, renaming an event
+
+The database stores paths relative to the library root, so decisions, thresholds, analyses and apply history follow
+the library wherever it is (schema 6; the upgrade converts the absolute paths of an older database, and previews are made again once). Only the
+default database's name depends on the root: after moving the library, or mounting it elsewhere, carry its database
+over with the server stopped:
+
+```bash
+karsija relocate /old/path/to/library /new/path/to/library
+```
+
+This moves the old root's database to be the new root's. An empty database that `serve` already made for the new
+root is replaced; one with analyses, thresholds or applies is not. The library's registration in the default preview folder
+follows, so `cache prune` does not wait for the old root to come back. `serve --db FILE` uses any database directly, and
+`serve` names the database of a library that is no longer there when it starts a new one.
+
+A renamed (or moved) event folder keeps its shots, decisions and applies, so an apply made before the rename can
+still be restored: when an event's folder is gone and a folder without shots holds at least half of its files (by
+name, size and modification time, the reject folder included), the event moves there the next time the library is
+listed or analysed. A copy does not take over the original's decisions, as the original is still in place; nor is
+anything carried over when two folders match equally well (a folder renamed and copied).
 
 Previews are made by the analysis as it goes (a missing one on the first request), one file per shot and size,
 typically 0.5–1 MB per shot. A full-resolution image for 100 % zoom is cached only when a shot is zoomed in and its
@@ -429,7 +451,7 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   analysed without one (see [Faces](#faces)). It also stores the EXIF
   capture data of every shot (time, exposure, aperture, ISO, focal length, camera, lens).
   Shots cached by an older version get their EXIF read on the next run without being analysed again.
-  The first run with this version upgrades the database (schema 5); older versions of karsija can
+  The first run with this version upgrades the database (schema 6); older versions of karsija can
   no longer open it after that.
 
 Optional actions, both on the automatic verdicts (nothing is deleted here either):

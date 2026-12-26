@@ -132,11 +132,13 @@ def used_etags(lib: Library) -> tuple[set[str], int]:
             on_disk += [files for _, files in collect_shots(ev)]
         except OSError:
             continue
-    in_db = _db_files(lib.db) if lib.db is not None and lib.db.is_file() else []
+    # the database keeps paths relative to the root (absolute in one from before schema 6): root / path is both
+    in_db = [[str(lib.root / f) for f in files] for files in _db_files(lib.db)] if lib.db and lib.db.is_file() else []
     etags = set()
     for files in [*on_disk, *in_db]:
         try:
-            etags.add(previews.etag(Store.signature(files)))
+            # relative to the root, as the server names the previews (Store.signature(files, root))
+            etags.add(previews.etag(Store.signature(files, lib.root)))
         except (OSError, TypeError):
             continue  # gone (or changed into a folder) since it was listed: no current preview
     return etags, len(on_disk)

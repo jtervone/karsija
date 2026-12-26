@@ -112,16 +112,16 @@ def sse(event: str, data: Any) -> str:
 # --------------------------------------------------------------------------- #
 def sync_events(store: Store, root: Path) -> list[tuple[int, Path]]:
     """Register the event folders on disk; returns ``(event_id, folder)``. Folders that resolve outside the root
-    (symlinks) are skipped."""
-    out = []
+    (symlinks) are skipped. A renamed folder gets the shots of its old name first (``Store.relink_renamed``)."""
+    found = []
     for ev in find_event_dirs(root):
         rel = ev.relative_to(root).as_posix()
         try:
-            path = safe_path(root, rel)
+            found.append((rel, safe_path(root, rel)))
         except UnsafePath:
             continue
-        out.append((store.event_id(rel), path))
-    return out
+    store.relink_renamed([rel for rel, _ in found])
+    return [(store.event_id(rel), path) for rel, path in found]
 
 
 def rejudge(store: Store, settings: dict[str, float]) -> int:
@@ -194,14 +194,13 @@ class JobRunner:
         self.broker.publish("job", store.job(job_id))
 
     def run(self, job_id: int, scope: str) -> None:
-        store = Store(self.db_path)
+        store = Store(self.db_path, self.root)
         futs: dict[cf.Future[Shot], tuple[int, str]] = {}
         try:
             self._publish(store, job_id, status="running", started=time.time())
-            if scope == "all":
-                events = sync_events(store, self.root)
-                store.commit()  # never hold the write lock across the scan: decisions must get through
-            else:
+            events = sync_events(store, self.root)  # also when the scope is an event: it may have been renamed
+            store.commit()  # never hold the write lock across the scan: decisions must get through
+            if scope != "all":
                 row = store.db.execute("SELECT rel_path FROM events WHERE id = ?", (int(scope),)).fetchone()
                 if row is None:
                     raise LookupError("tapahtumaa ei ole")
@@ -217,7 +216,7 @@ class JobRunner:
                     if not inside_root(self.root, files):
                         continue
                     on_disk[event_id].add(primary)
-                    sig = Store.signature(files)
+                    sig = Store.signature(files, self.root)
                     if store.get(primary, sig) is None:  # cache hit by signature skips the work
                         todo.append((event_id, primary, files, sig))
                     elif store.db.in_transaction:
@@ -377,7 +376,7 @@ class UIFiles(StaticFiles):
 def get_store(request: Request) -> Iterator[Store]:
     """One connection per request, committed when the handler succeeds and before the response is sent (the
     dependency has function scope), so a failed commit is a 500, not a success that was not stored."""
-    store = Store(request.app.state.db_path)
+    store = Store(request.app.state.db_path, request.app.state.root)
     try:
         yield store
         store.commit()
@@ -415,7 +414,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        store = Store(db_path)
+        store = Store(db_path, root)
         store.fail_unfinished_jobs()
         applies.fail_interrupted(store)
         store.commit()
@@ -448,6 +447,8 @@ def create_app(
             raise HTTPException(500, f"esikatselua ei voi tallentaa välimuistiin: {e.strerror or e}") from None
 
     def rel(path: str) -> str:
+        if not Path(path).is_absolute():
+            return Path(path).as_posix()  # stored relative to the root
         try:
             return Path(path).relative_to(root).as_posix()
         except ValueError:
@@ -652,11 +653,11 @@ def create_app(
         row = store.db.execute("SELECT key, files FROM shots WHERE id = ?", (shot_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "kuvaa ei ole")
-        key, files = row[0], json.loads(row[1])
+        key, files = store.to_abs(row[0]), [store.to_abs(f) for f in json.loads(row[1])]
         if not inside_root(root, [key, *files]):
             raise HTTPException(403, "polku ei ole kirjastossa")
         try:
-            sig = Store.signature(files)
+            sig = Store.signature(files, root)
         except OSError:
             raise HTTPException(404, "tiedostoa ei ole") from None
         version = previews.etag(sig)

@@ -27,8 +27,10 @@ def make_library(base: Path, names: list[str]) -> Path:
 
 
 def preview_of(cache_dir: Path, files: list[Path], size: str = "grid", data: bytes = b"x" * 1000) -> Path:
-    """A fake preview of the shot of ``files`` as they are now, made days ago."""
-    dest = preview_path(cache_dir, Store.signature([str(f) for f in files]), size)
+    """A fake preview of the shot of ``files`` (in ``<root>/YYYY/<event>/``) as they are now, made days ago, named as
+    the server names it: by the signature relative to the resolved root."""
+    root = files[0].resolve().parents[2]
+    dest = preview_path(cache_dir, Store.signature([str(f.resolve()) for f in files], root), size)
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(data)
     os.utime(dest, (OLD, OLD))
@@ -123,7 +125,10 @@ def test_prune_without_a_library_removes_the_previews_of_one_not_named(
     assert "käyttämättä 5 esikatselua" in out
 
 
-def test_prune_keeps_previews_the_database_serves(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("relative", [True, False])  # as stored since schema 6, and before it
+def test_prune_keeps_previews_the_database_serves(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], relative: bool
+) -> None:
     """A shot whose files the database groups differently from the folder listing keeps its preview."""
     lib = make_library(tmp_path / "lib", ["x.jpg", "y.jpg"])
     ev = lib / "2025" / "2025-06-01-x"
@@ -132,7 +137,8 @@ def test_prune_keeps_previews_the_database_serves(tmp_path: Path, capsys: pytest
     db = tmp_path / "db.sqlite"
     with sqlite3.connect(db) as conn:
         conn.execute("CREATE TABLE shots (files TEXT)")
-        conn.execute("INSERT INTO shots VALUES (?)", (json.dumps([str(ev / "x.jpg"), str(ev / "y.jpg")]),))
+        files = [str((ev / n).relative_to(lib) if relative else ev.resolve() / n) for n in ("x.jpg", "y.jpg")]
+        conn.execute("INSERT INTO shots VALUES (?)", (json.dumps(files),))
     conn.close()
     cache.register_library(previews, lib.resolve(), db)
     assert main(["cache", "prune", "--previews", str(previews), "--delete"]) == 0

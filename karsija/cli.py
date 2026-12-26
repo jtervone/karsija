@@ -12,6 +12,7 @@ import ipaddress
 import os
 import re
 import socket
+import sqlite3
 import sys
 import tempfile
 import time
@@ -25,7 +26,7 @@ from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError,
 from karsija.analysis import Shot, analyse_file, group_shots, judge
 from karsija.library import collect_shots, find_event_dirs, load_image, source_file
 from karsija.previews import default_cache_dir
-from karsija.store import Store, default_db_path
+from karsija.store import Store, default_db_path, stored_root
 
 
 # --------------------------------------------------------------------------- #
@@ -187,7 +188,16 @@ SERVE_EPILOG = (
     "Palvelin kirjoittaa kirjastoon vain, kun tapahtuma toteutetaan (Toteuta) tai palautetaan "
     "(Palauta karsitut). Päätökset ja analyysit tallentuvat tietokantaan, "
     "oletuksena kirjaston ulkopuolelle (ks. --db), ja esikatselukuvat välimuistiin (ks. --previews; "
-    "tavallisesti 0,5–1 Mt kuvaa kohden; vanhat poistaa karsija cache prune, ja kansion voi poistaa milloin vain)."
+    "tavallisesti 0,5–1 Mt kuvaa kohden; vanhat poistaa karsija cache prune, ja kansion voi poistaa milloin vain). "
+    "Tietokanta seuraa kirjastoa: polut ovat kirjaston juuren suhteen, ja uudelleen nimetty tapahtumakansio tunnistetaan tiedostoistaan. "
+    "Siirretyn kirjaston tietokannan saa käyttöön komennolla karsija relocate tai valitsimella --db."
+)
+
+RELOCATE_EPILOG = (
+    "Siirtää vanhan kirjaston oletustietokannan (päätökset, kynnysarvot, toteutushistoria ja analyysit) uuden "
+    "kirjaston oletustietokannaksi. Pysäytä palvelin ensin. Jos uudella kirjastolla on jo tietokanta, se korvataan "
+    "vain, kun siinä ei ole analyysejä, asetuksia eikä toteutuksia. Tietokannan voi myös antaa palvelimelle "
+    "suoraan: karsija serve UUSI --db TIEDOSTO."
 )
 
 
@@ -290,6 +300,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sv.set_defaults(func=serve)
 
+    rl = sub.add_parser(
+        "relocate",
+        help="ota siirretyn kirjaston tietokanta käyttöön uudessa paikassa",
+        description="Ota siirretyn tai toisaalle liitetyn kirjaston tietokanta käyttöön uudessa paikassa.",
+        epilog=RELOCATE_EPILOG,
+    )
+    rl.add_argument(
+        "old", type=Path, metavar="VANHA", help="kirjaston juuri ennen siirtoa (sitä ei tarvitse enää olla)"
+    )
+    rl.add_argument("new", type=Path, metavar="UUSI", help="kirjaston juuri nyt")
+    rl.set_defaults(func=relocate)
+
     fc = sub.add_parser(
         "faces",
         help="kokeile kasvojen terävyyttä parhaan valinnassa",
@@ -341,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     if (
         argv
         and not argv[0].startswith("-")
-        and argv[0] not in ("scan", "serve", "faces", "cache")
+        and argv[0] not in ("scan", "serve", "faces", "cache", "relocate")
         and Path(argv[0]).expanduser().is_dir()
     ):
         # the old script took the library root as its first argument
@@ -427,8 +449,10 @@ def scan(args: argparse.Namespace) -> int:
     args.report.mkdir(parents=True, exist_ok=True)
     db_path, legacy_path = args.report / "karsija.sqlite", args.report / "cache.sqlite"
     new_db = not db_path.exists()
-    store = Store(db_path)
+    store = Store(db_path, root)
     try:
+        store.relink_renamed([e.relative_to(root).as_posix() for e in find_event_dirs(root)])
+        store.commit()
         if new_db and legacy_path.exists():
             imported = store.import_legacy_cache(legacy_path, root)
             store.commit()
@@ -557,6 +581,21 @@ def serve(args: argparse.Namespace) -> int:
         print("VAROITUS: kansiossa ei ole YYYY/YYYY-MM-DD* -kansioita; anna kirjaston juuri.", file=sys.stderr)
     db_path = (args.db.expanduser() if args.db else default_db_path(root)).resolve()
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not args.db and not db_path.exists():
+        for old, path in moved_libraries(db_path.parent):
+            print(
+                f"HUOM: kirjastoa {old} ei enää ole, mutta sen tietokanta on tallessa ({path}). Jos kirjasto on "
+                f"siirretty tänne, ota päätökset käyttöön: karsija relocate {old} {root}",
+                file=sys.stderr,
+            )
+    try:
+        store = Store(db_path, root)  # upgrades the database and records its root
+    except (sqlite3.Error, RuntimeError) as e:
+        print(f"Tietokantaa {db_path} ei voi avata: {e}", file=sys.stderr)
+        return 1
+    if store.previous_root and store.previous_root != str(root):
+        print(f"Tietokanta oli kirjaston {store.previous_root}; se on nyt käytössä kirjastolle {root}.", flush=True)
+    store.close()
     preview_dir = (args.previews.expanduser() if args.previews else default_cache_dir()).resolve()
     if preview_dir.is_relative_to(root):
         print(
@@ -715,7 +754,7 @@ def analyse_events(store: Store, root: Path, events: list[Path], workers: int) -
         results[ev] = []
         event_id = store.event_id(ev.relative_to(root).as_posix())
         for primary, files in collect_shots(ev):
-            sig = Store.signature(files)
+            sig = Store.signature(files, root)
             hit = store.get(primary, sig)
             if hit:
                 results[ev].append(hit)
@@ -741,3 +780,74 @@ def analyse_events(store: Store, root: Path, events: list[Path], workers: int) -
     if jobs:
         print()
     return results
+
+
+def moved_libraries(db_dir: Path) -> list[tuple[str, Path]]:
+    """``(root, database)`` of the default databases in ``db_dir`` whose library root no longer exists."""
+    out = []
+    for path in sorted(db_dir.glob("*.sqlite")):
+        root = stored_root(path)
+        if root and not Path(root).exists():
+            out.append((root, path))
+    return out
+
+
+def relocate(args: argparse.Namespace) -> int:
+    """Move the default database of a library's old root to be the default database of its new root."""
+    old = args.old.expanduser().resolve()
+    new = args.new.expanduser().resolve()
+    if not new.is_dir():
+        print(f"Kansiota ei löydy: {new}", file=sys.stderr)
+        return 1
+    src, dst = default_db_path(old), default_db_path(new)
+    if src == dst:
+        print(f"Kirjastot ovat sama kansio; tietokanta {src} on jo käytössä.")
+        return 0
+    if not src.exists():
+        print(f"Kirjaston {old} tietokantaa ei löydy ({src}).", file=sys.stderr)
+        return 1
+    if dst.exists():
+        try:
+            target = Store(dst)
+            try:
+                used = target.db.execute(
+                    "SELECT (SELECT COUNT(*) FROM shots) + (SELECT COUNT(*) FROM settings) "
+                    "+ (SELECT COUNT(*) FROM applies)"
+                ).fetchone()[0]
+            finally:
+                target.close()
+        except (sqlite3.Error, RuntimeError) as e:
+            print(f"Kirjaston {new} tietokantaa {dst} ei voi avata: {e}", file=sys.stderr)
+            return 1
+        if used:
+            print(
+                f"Kirjastolla {new} on jo oma tietokanta, jossa on analyysejä, asetuksia tai toteutuksia ({dst}). "
+                "Siirrä tai poista se ensin, jos haluat korvata sen.",
+                file=sys.stderr,
+            )
+            return 1
+    try:
+        store = Store(src, new)  # upgrades it (paths relative to the root) and records the new root
+        try:
+            busy = store.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        finally:
+            store.close()
+    except (sqlite3.Error, RuntimeError) as e:
+        print(f"Tietokantaa {src} ei voi avata: {e}", file=sys.stderr)
+        return 1
+    if busy:
+        print(f"Tietokanta {src} on käytössä; pysäytä palvelin ensin.", file=sys.stderr)
+        return 1
+    for suffix in ("", "-wal", "-shm"):  # the empty database of the new root
+        Path(f"{dst}{suffix}").unlink(missing_ok=True)
+    for suffix in ("", "-wal", "-shm"):
+        if os.path.exists(f"{src}{suffix}"):
+            os.rename(f"{src}{suffix}", f"{dst}{suffix}")
+    # the default preview folder's registration follows, or `cache prune` would wait for the old root to come back
+    preview_dir = default_cache_dir().resolve()
+    for lib in cache.registered_libraries(preview_dir):
+        if lib.root == old and lib.registration is not None:
+            lib.registration.unlink(missing_ok=True)
+            cache.register_library(preview_dir, new, dst)
+    print(f"Kirjaston {old} päätökset, kynnysarvot ja toteutushistoria ovat nyt kirjastolla {new} ({dst}).")
+    return 0

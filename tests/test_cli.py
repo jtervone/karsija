@@ -124,10 +124,15 @@ def test_scan_imports_legacy_cache(library: Library, tmp_path: Path, capsys: pyt
     (report / "karsija.sqlite").unlink()
     legacy = sqlite3.connect(report / "cache.sqlite")
     legacy.execute("CREATE TABLE shots (key TEXT PRIMARY KEY, sig TEXT, data TEXT)")
-    for key, sig, files, taken, sharp, sharp_global, clip_hi, clip_lo, dh, hist, error in rows:
+    root = library.root.resolve()
+    for rel, rel_sig, files, taken, sharp, sharp_global, clip_hi, clip_lo, dh, hist, error in rows:
+        # the old cache had absolute paths, in its keys and signatures alike
+        key = str(root / rel)
+        version, *parts = rel_sig.split("|")
+        sig = "|".join([version, *(f"{root}/{part}" for part in parts)])
         data = {
             "key": key,
-            "files": json.loads(files),
+            "files": [str(root / f) for f in json.loads(files)],
             "taken": taken,
             "sharp": sharp,
             "sharp_global": sharp_global,
@@ -371,3 +376,16 @@ def test_serve_busy_port(library: Library, tmp_path: Path, capsys: pytest.Captur
     out, err = capsys.readouterr()
     assert "on jo käytössä" in err and "Osoite" not in out
     assert bind_error("127.0.0.1", port) == ""
+
+
+def test_scan_recognises_a_renamed_event(library: Library, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    root, report = tmp_path / "lib", tmp_path / "report"
+    shutil.copytree(library.root, root)
+    assert main(["scan", str(root), "--report", str(report), "--workers", "2"]) == 0
+    (root / "2025" / "2025-06-01-test").rename(root / "2025" / "2025-06-01-renamed")
+    capsys.readouterr()
+    assert main(["scan", str(root), "--report", str(report), "--workers", "2"]) == 0
+    assert "10 kuvaa (10 välimuistista, 0 analysoitavana)" in capsys.readouterr().out
+    db = sqlite3.connect(report / "karsija.sqlite")
+    assert db.execute("SELECT rel_path FROM events").fetchall() == [("2025/2025-06-01-renamed",)]
+    db.close()
