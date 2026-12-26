@@ -2,7 +2,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { keyAction } from '../../karsija/static/keys.js';
-import { Order, eventGroups, filterGroups, rateFields, reduce } from '../../karsija/static/review.js';
+import { AUTO_ADVANCE_KEY, Order, advance, eventGroups, filterGroups, rateFields, readFlag, reduce, writeFlag }
+  from '../../karsija/static/review.js';
 
 const shot = (id, group, auto, decided = null) => ({ id, group_id: group, auto_verdict: auto, user_verdict: decided });
 // group 1: 1 best, 2 similar (kept), 3 blurry; 4 alone; 5 and 6 could not be analysed (no group)
@@ -107,4 +108,30 @@ test('1–5 stars also keep the shot, 0 only takes the stars off', () => {
   assert.deepEqual(rateFields(4), { user_verdict: 'keep', rating: 4 });
   assert.deepEqual(rateFields(1), { user_verdict: 'keep', rating: 1 });
   assert.deepEqual(rateFields(0), { rating: 0 });
+});
+
+test('auto-advance moves to the next shown shot, in compare within the group, and stays at the end', () => {
+  const order = new Order(filterGroups(eventGroups(DATA), SHOTS, NONE));
+  assert.equal(advance(order, 1), 2);
+  assert.equal(advance(order, 3), 5);                     // on to the next group in the grid and loupe
+  assert.equal(advance(order, 4), 4);                     // the last shot
+  assert.equal(advance(order, 2, [1, 3, 2]), 2);          // the compare view's last pane: stays in the group
+  assert.equal(advance(order, 1, [1, 3, 2]), 3);
+  assert.equal(advance(order, 9, [1, 3, 2]), 9);
+});
+
+test('the auto-advance setting is off unless stored, and survives a storage that refuses', () => {
+  const data = new Map();
+  const storage = { getItem: (k) => data.get(k) ?? null, setItem: (k, v) => data.set(k, v),
+                    removeItem: (k) => data.delete(k) };
+  assert.equal(readFlag(storage, AUTO_ADVANCE_KEY), false);
+  writeFlag(storage, AUTO_ADVANCE_KEY, true);
+  assert.equal(readFlag(storage, AUTO_ADVANCE_KEY), true);
+  writeFlag(storage, AUTO_ADVANCE_KEY, false);
+  assert.equal(readFlag(storage, AUTO_ADVANCE_KEY), false);
+  const broken = { getItem() { throw new Error('denied'); }, setItem() { throw new Error('full'); },
+                   removeItem() { throw new Error('denied'); } };
+  assert.equal(readFlag(broken, AUTO_ADVANCE_KEY), false);
+  assert.doesNotThrow(() => writeFlag(broken, AUTO_ADVANCE_KEY, true));
+  assert.equal(readFlag(null, AUTO_ADVANCE_KEY), false);
 });

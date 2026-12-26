@@ -37,7 +37,7 @@ and its preview fails with `RAW-kuvan esikatselu vaatii rawpy-paketin`.
       DSC_0001.NEF                a shot: files with the same stem (RAW + JPEG)
       DSC_0001.JPG
       DSC_0001.NEF.xmp            sidecars (darktable style name.ext.xmp, or name.xmp)
-      _karsitut/                  rejects moved here by Toteuta (or scan --move)
+      _karsitut/                  rejects moved here by Toteuta
     2025-06-20/
 ```
 
@@ -87,6 +87,19 @@ cache, so a second run mostly regroups), **Analysoi kaikki** the whole library, 
 counts update when it finishes. While **Analysoi kaikki** runs, the events show *mukana kirjaston analyysissä*
 instead of their own button: they are part of that analysis and cannot be started on their own meanwhile.
 
+The counts are those of the last analysis. Kirjasto also compares each analysed event's folder with the shots
+stored for it and marks the event when they differ, for example **12 uutta kuvaa, 1 kuva puuttuu**: new shots (not
+analysed yet, or back after being missing), changed ones (a file added to the shot, removed or modified since: its
+size or modification time differs) and missing ones. Shots moved to the event's `_karsitut/` folder, by Toteuta or
+by hand, do not count as missing; one moved back into the event folder by hand counts as new until the event is
+analysed again. Such an event's **Analysoi uudelleen** is highlighted, its *Tarkastamatta* shows 0 instead of
+*valmis* (as it does for a moment while the check is still running), and the summary line says how many analysed
+events have changed. The check lists each folder and its `_karsitut/` once and reads each
+file's size and time (no file is opened), several folders at a time; the list is shown without waiting for it, so a
+large library or a network drive only delays the marks. A library of 200 events and 100 000 shots (150 000 files)
+on a local SSD takes about 0.9 seconds; on a network drive it depends on how fast the drive answers. The page checks
+again when it is loaded and when an analysis ends.
+
 If an analysis fails, its error stays on the event's row (or under **Analysoi kaikki**) until the event is analysed
 again; the page forgets it on reload. An analysis cut short by stopping the server fails with *keskeytyi*. While
 the server cannot be reached, a banner says so, and the page reconnects, shows the analyses that ended meanwhile
@@ -109,6 +122,12 @@ server refuses is taken back, and the error stays under the toolbar until closed
 counted there.
 Ctrl+Z undoes the last decision stored on the server, even one made before the page was opened or in another event
 (the page then says so).
+
+**P/X: seuraavaan** in the toolbar (in Tapahtuma, the loupe and Vertailu) makes P and X also move on to the next
+shown shot, so each decision takes one key press; in Vertailu it moves to the group's next shot and stops at the
+last one. Stars, 0 and U do not move: stars are often changed again right away. Ctrl+Z still goes back to the shot
+it undoes. The setting is off at first and is remembered by the browser (its `localStorage`, per address, so the
+same `--port` keeps it).
 
 The toolbar also has **Asetukset** (see [Calibrating thresholds](#calibrating-thresholds)) and **Toteuta**. Under
 the grid, **Karsitut** shows the shots an apply moved out of the event, from where single ones can be restored (see
@@ -185,7 +204,7 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 |---|---|
 | ← → | previous / next shot (hold to run through them); in compare, within the group |
 | ↑ ↓ | previous / next group; in compare, the previous / next group with two or more shots shown |
-| P, X | keep, reject |
+| P, X | keep, reject; with **P/X: seuraavaan** on, then the next shot (in compare, the group's next one) |
 | 1–5, 0 | stars; 1–5 also keep the shot (a rejected one too), in the same step, so Ctrl+Z takes back both; 0 takes the stars off and leaves the decision |
 | U | back to the suggestion: clears the decision and the stars |
 | Space | accept the suggestion for the group's shots that have no decision yet (also those a filter hides) and go to the next group (in compare, the next group with two or more shots shown) |
@@ -195,7 +214,8 @@ The same keys work in Tapahtuma, the loupe and Vertailu; ? lists them on the pag
 | Esc | back to the grid; in the grid, closes the message under the toolbar, then Asetukset |
 | ? | all of these on the page |
 
-Only ← → and ↑ ↓ repeat while held, so holding P or Space does not decide shot after shot. While the Toteuta
+Only ← → and ↑ ↓ repeat while held, so holding P or Space does not decide shot after shot (with **P/X: seuraavaan**
+on, holding P decides one shot and moves on once). While the Toteuta
 dialog is open, the review keys do nothing.
 
 ## Safety model
@@ -214,9 +234,10 @@ In `karsija serve`:
 - **Every apply is logged and can be reversed** with Palauta karsitut, or one shot at a time from Karsitut.
 - **The server listens on loopback only** by default.
 
-`karsija scan` is different: `--move` and `--write-xmp` act on the automatic verdicts directly, without review. They
-are not logged and cannot be restored with Palauta karsitut (`--move` can only be undone by moving the files back by
-hand), and `--xmp-overwrite` replaces your own ratings and labels without keeping a copy.
+`karsija scan` never moves photos. Its `--write-xmp` is the one exception to the rules above: it writes the automatic
+verdicts to the sidecars directly, without review. It is not logged and cannot be restored with Palauta karsitut, and
+`--xmp-overwrite` replaces your own ratings and labels without keeping a copy. (`scan --move`, which moved rejects
+without review or a log, has been removed; use Toteuta.)
 
 ### Toteuta
 
@@ -227,9 +248,10 @@ open, the review keys do nothing and Esc closes it (except while the apply runs)
 - Each shot you rejected moves into the event folder's `_karsitut/`, with its RAW, its JPEG and its sidecars of both
   styles (`name.xmp`, `name.ext.xmp`).
 - Every shot with a decision (keep or reject) gets its rating and label in its XMP sidecars, merged as described in
-  [XMP sidecars](#xmp-sidecars): a reject is -1 / Red, a keep your stars or else 3 (best 5 / Green). A keep without
-  stars leaves the sidecars of a shot that hold a rating or label of your own alone; the confirmation counts those
-  shots.
+  [XMP sidecars](#xmp-sidecars): a reject is -1 / Red, a keep your stars unchanged or else 3. Every keep without
+  stars gets the same 3, whether it is the group's best or another shot you picked, so higher ratings stay yours to
+  give; the best is told apart only by its Green label. A keep without stars leaves the sidecars of a shot that hold
+  a rating or label of your own alone; the confirmation counts those shots.
 - Shots without a decision are never touched, whatever their automatic verdict (stars always come with a keep).
 - The apply's log goes into `_karsitut/` too, so the folder is made even when no shot is rejected.
 - Nothing is overwritten. A file already in `_karsitut/` under the same name, a sidecar that is not valid XMP or is
@@ -289,8 +311,10 @@ Toteuta and `scan --write-xmp` write the rating and label the same way:
   (darktable, also for the JPEG of a RAW+JPEG pair) is updated in place, keeping all its other data (edit history,
   tags, face regions). `name.xmp` is created only when the photo has no sidecar of either kind.
 - A photo whose sidecar already holds a rating or label of the user's own (anything karsija does not write itself:
-  e.g. 4 stars or Purple) is left alone and counted as such; with `scan`, `--xmp-overwrite` replaces those too. For
-  keep, an existing label is removed only if it is one karsija writes (Green, Yellow, Red).
+  e.g. 4 stars, 5 stars without Green, or Purple) is left alone and counted as such. The 5 / Green that earlier
+  versions wrote for the best of a group still counts as karsija's own and is replaced with the current values. With
+  `scan`, `--xmp-overwrite` replaces the user's own values too. For keep, an existing label is removed only if it is
+  one karsija writes (Green, Yellow, Red).
 - Lightroom and Bridge show both fields; darktable and digiKam read the stars from `xmp:Rating`, but keep their
   colour labels elsewhere (`darktable:colorlabels`, `digiKam:ColorLabel`), so karsija's label does not show there.
   darktable reads sidecars only for new images unless "look for updated XMP files on startup" is enabled (or the
@@ -326,7 +350,8 @@ shake, which smears detail along one direction, scores low. A shot's sharpness i
 tiles: a shallow depth-of-field shot with a sharp subject scores high, a missed focus has no sharp tiles. The
 number has no unit; it depends on the camera, the scene and the image size, which is why the histogram helps.
 
-Grouping (within an event, shots in capture-time order; a shot joins the previous shot's group when both hold):
+Grouping (within an event, shots in capture-time order; a shot joins the group of the previous shot of the same
+camera when both hold):
 
 - **`gap`** (default 3 s, 0–3600): the most seconds between two consecutive shots of a group. Raise it if bursts
   with pauses split into several groups, lower it if separate moments are lumped together.
@@ -334,6 +359,11 @@ Grouping (within an event, shots in capture-time order; a shot joins the previou
   difference hash (dHash) of the image. Up to twice this is still allowed when the colour histograms are nearly the
   same. Raise it to group shots with more movement or reframing, lower it if shots of different subjects end up
   together.
+
+Each camera, as named in the shots' EXIF, is chained on its own, so when two cameras shoot the same moment, their
+interleaved bursts still form a group each. Shots without a camera in their EXIF are chained together, as if from
+one camera. Two bodies of the same model count as one camera (no serial number is stored), so their interleaved
+shots are compared with each other as before. Groups are numbered in the order of their first shot.
 
 Judging:
 
@@ -345,6 +375,14 @@ Judging:
 - **`sim_keep`** (default 0, 0–1): in a group, the sharpest shot is *best* (unless it is blurry) and the others
   *similar*, suggested for rejection. With `sim_keep` above 0, a shot at least this fraction of the best's
   sharpness is suggested to keep instead (e.g. 0.95 keeps shots within 5 % of the best). 0 keeps only the best.
+
+Exposure can pick the best too, from the clipping already measured (blown highlights plus crushed shadows, as a
+share of the frame; nothing is analysed again): among the shots of a group at least 95 % as sharp as the sharpest,
+the least clipped one is *best* if it clips at least 2 percentage points less than the sharpest. A clearly sharper
+shot (the others under 95 % of it) still wins however much it clips, a small difference in clipping does not override
+sharpness, and a blurry shot never wins on exposure over one that is not. When exposure decided, the best's reason
+ends *valotus ratkaisi* with its clipping, and a sharper shot that lost says *ryhmän parhaan valotus on parempi*
+with both shots' clipping, never that the best is sharper. These limits are fixed, not thresholds.
 
 A shot is blurry when it is under either line, so the higher line decides. In the histogram the part of each bar
 under it (the shots judged blurry) is red and the caption counts them; the lines move while the sliders do. A good
@@ -370,12 +408,13 @@ area (people far behind), are left out; a shot's *face sharpness* is the mean sh
 over its box like a tile.
 
 In a group where **every** shot has a face, the best is the one with the sharpest faces, among the shots that are
-not blurry; `sim_keep` and the *% of the best* in the reasons then compare face sharpness too. Blurry is still
-judged by the whole frame (the thresholds above are calibrated on it), and a group where the detector missed the
-face in even one shot is judged by the frame, as are single shots and events without faces: exactly as without a
-model. When the faces picked another best than the frame would have, the grid's and Vertailu's cards show ☺ before
-the verdict, the best's reason ends *kasvot ratkaisivat* and the others' reasons say *ryhmän parhaan kasvot ovat
-terävämmät*; the loupe's **Kasvot** row shows the number of faces, their sharpness and whether they decided.
+not blurry; the exposure rule above, `sim_keep` and the *% of the best* in the reasons then compare face sharpness
+too. Blurry is still judged by the whole frame (the thresholds above are calibrated on it), and a group where the
+detector missed the face in even one shot is judged by the frame, as are single shots and events without faces:
+exactly as without a model. When the faces picked another best than the frame would have, the grid's and Vertailu's
+cards show ☺ before the verdict, the best's reason ends *kasvot ratkaisivat* and the others' reasons say *ryhmän
+parhaan kasvot ovat terävämmät*; the loupe's **Kasvot** row shows the number of faces, their sharpness and whether
+they decided.
 
 The model is not bundled yet: put `face_detection_yunet_2023mar.onnx` in `karsija/models/` (see its
 [README](karsija/models/README.md); MIT licence, about 230 kB) or point `$KARSIJA_FACE_MODEL` at it. Without it no
@@ -480,15 +519,17 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   The first run with this version upgrades the database (schema 7); older versions of karsija can
   no longer open it after that.
 
-Optional actions, both on the automatic verdicts (nothing is deleted here either):
+`scan` does not move photos: review them in the browser (`karsija serve`) and move the rejects with Toteuta, which
+logs the moves so that Palauta karsitut can put them back. (`--move` has been removed; giving it stops `scan` with a
+message pointing here.)
 
-- `--write-xmp` writes the verdict to the XMP sidecars as described in [XMP sidecars](#xmp-sidecars): best = 5 /
+An optional action on the automatic verdicts (nothing is deleted here either):
+
+- `--write-xmp` writes the verdict to the XMP sidecars as described in [XMP sidecars](#xmp-sidecars): best = 3 /
   Green, keep = 3, similar = 1 / Yellow, blurry = -1 / Red. Shots that could not be analysed are left alone. If a
   write fails, the photo's sidecars already written are put back where possible; the error names any that could not
-  be. Either way the photo is reported and `scan` exits with status 1.
-- `--move blurry,similar` moves rejects into the event folder's `_karsitut/` subfolder, together with their RAW/JPEG
-  pair and XMP sidecars. This is not logged and cannot be restored with Palauta karsitut: move them back by hand to
-  undo.
+  be. Either way the photo is reported and `scan` exits with status 1. The writes are not logged and cannot be
+  restored with Palauta karsitut.
 
 The first run after upgrading imports the analyses from the old script's `cache.sqlite`; after that the old file can
 be deleted.
@@ -507,7 +548,12 @@ The server can also be used through its JSON API. With `--docs`, the API is list
 ```sh
 curl -X POST localhost:8765/api/analyse -H 'Content-Type: application/json' -d '{"scope": "all"}'
 curl localhost:8765/api/library                  # events with shot counts and analysed_at; an event id also works as "scope"
+curl localhost:8765/api/library/changes          # new, changed and missing shots of the analysed events
 ```
+
+`/api/library/changes` returns `{"events": {"<id>": {"new": n, "changed": n, "missing": n}}, "seconds": s}`:
+only the analysed events whose folder differs from their stored shots, as the next analysis would find them (see
+[Kirjasto](#kirjasto)), and how long the check took. An event whose folder cannot be read is left out.
 
 `analysed_at` (in `/api/library` and in `event` of `/api/events/{id}`) is when the last server analysis that
 covered the event finished, in Unix seconds: `null` if none has, `0` if one has but its time is not known (events
@@ -549,7 +595,7 @@ count, the mean of the middle two): `rel_blur` × `median_sharp` is the relative
 
 ### Apply and restore
 
-Decisions are stored in the server's database until the event is applied (`scan --move` and `--write-xmp` do not
+Decisions are stored in the server's database until the event is applied (`scan --write-xmp` does not
 use them). Toteuta and its history; paths are relative to the library root unless said otherwise:
 
 - `GET /api/events/{id}/apply-plan`: a dry run. `event_id`, `reject_dir` (the event's `_karsitut`), `move` (the

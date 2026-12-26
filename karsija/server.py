@@ -42,10 +42,11 @@ from karsija.library import (
     inside_root,
     safe_path,
 )
-from karsija.store import UNSET, Store
+from karsija.store import UNSET, Store, folder_changes
 
 STATIC_DIR = Path(__file__).parent / "static"
 KEEPALIVE = 15.0  # seconds between SSE comments on an idle stream
+CHANGES_THREADS = 8  # event folders read at once by /api/library/changes
 PREVIEW_MAX_AGE = 365 * 24 * 3600  # seconds a browser may keep a preview of a versioned URL without asking again
 SUGGESTION = {"best": "keep", "keep": "keep", "similar": "reject", "blurry": "reject"}  # auto verdict -> decision
 
@@ -512,6 +513,36 @@ def create_app(
         for ev in events:
             years.setdefault(ev["year"], []).append(ev)
         return {"root": str(root), "years": [{"year": y, "events": evs} for y, evs in years.items()]}
+
+    @app.get("/api/library/changes")
+    def library_changes(store: Db) -> dict[str, Any]:
+        """New, changed and missing shots of the analysed events since their last analysis (``folder_changes``):
+        ``events`` maps an event id to its counts, events without changes left out. Separate from ``/api/library``,
+        so the list does not wait for every folder to be read (on a network drive that can take a while).
+        ``seconds``: how long the check took. Events whose folder cannot be read are left out."""
+        started = time.monotonic()
+        folders: dict[int, str] = {}
+        stored: dict[int, dict[str, tuple[str, str]]] = {}
+        for eid, rel_path, key, sig, state in store.db.execute(
+            "SELECT e.id, e.rel_path, s.key, s.sig, s.state FROM events e LEFT JOIN shots s ON s.event_id = e.id "
+            "WHERE e.analysed_at IS NOT NULL"
+        ):
+            folders[eid] = rel_path
+            shots = stored.setdefault(eid, {})
+            if key is not None:
+                shots[key] = (sig, state)
+
+        def check(eid: int) -> tuple[int, dict[str, int] | None]:
+            try:
+                return eid, folder_changes(root, safe_path(root, folders[eid]), stored[eid])
+            except (OSError, UnsafePath):
+                return eid, None  # gone (renamed: /api/library relinks it) or unreadable
+
+        # threads: the time goes to waiting for the file system, which a network drive answers in parallel
+        with cf.ThreadPoolExecutor(CHANGES_THREADS) as pool:
+            found = dict(pool.map(check, folders))
+        events = {str(eid): c for eid, c in found.items() if c is not None and any(c.values())}
+        return {"events": events, "seconds": round(time.monotonic() - started, 3)}
 
     @app.post("/api/analyse", status_code=202)
     def analyse(body: AnalyseRequest, store: Db, response: Response) -> dict[str, Any]:

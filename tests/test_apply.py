@@ -251,6 +251,22 @@ def test_an_invalid_sidecar_is_a_conflict(lib: Lib) -> None:
     assert conflict[0].name == "c.jpg" and "XMP" in conflict[1]
 
 
+def test_every_keep_without_stars_gets_the_same_rating(lib: Lib) -> None:
+    """The group's best and a shot the user picked instead both get 3; only the best has Green (issue #32).
+
+    A sidecar holding the 5 / Green an earlier version wrote is recognised as karsija's own and rewritten."""
+    lib.store.db.execute("UPDATE shots SET auto_verdict = 'best' WHERE key = ?", (f"{EVENT}/f.jpg",))
+    (lib.event / "f.xmp").write_text(
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        f'<rdf:Description rdf:about="" xmlns:xmp="{XMP_NS}" xmp:Rating="5" xmp:Label="Green"/></rdf:RDF></x:xmpmeta>',
+        encoding="utf-8",
+    )
+    lib.store.commit()
+    applies.apply(lib.store, lib.root, plan(lib))
+    assert xmp(lib.event / "f.xmp") == ("3", "Green")
+    assert xmp(lib.event / "b.xmp") == ("3", None)
+
+
 def test_a_sidecar_changed_after_the_apply_is_kept_on_restore(lib: Lib) -> None:
     apply_id = applies.apply(lib.store, lib.root, plan(lib))
     (lib.event / "c.xmp").write_text((lib.event / "c.xmp").read_text().replace('xmp:Rating="4"', 'xmp:Rating="5"'))

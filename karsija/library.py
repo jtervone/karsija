@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import io
+import os
 import re
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -280,16 +282,25 @@ def find_event_dirs(root: Path) -> list[Path]:
 
 def collect_shots(event_dir: Path) -> list[tuple[str, list[str]]]:
     """Group files by stem so RAW+JPEG pairs count as one shot."""
-    by_stem: dict[str, list[Path]] = {}
-    for p in event_dir.iterdir():
-        if not p.is_file() or p.name.startswith("."):
+    shots = group_shots(p.name for p in event_dir.iterdir() if p.is_file())
+    return [(str(event_dir / primary), [str(event_dir / f) for f in files]) for primary, files in shots]
+
+
+def group_shots(names: Iterable[str]) -> list[tuple[str, list[str]]]:
+    """``(primary, files)`` of the shots among the file names of an event folder, names only: image files grouped by
+    stem (hidden files left out), the primary a RAW file if the shot has one. Plain strings, no ``Path``: Kirjasto
+    groups every folder of the library this way (``store.folder_changes``)."""
+    by_stem: dict[str, list[tuple[str, str]]] = {}  # stem -> (name, extension in lower case)
+    for name in names:
+        if name.startswith("."):
             continue
-        ext = p.suffix.lower()
+        stem, ext = os.path.splitext(name)
+        ext = ext.lower()
         if ext in JPEG_EXT or ext in RAW_EXT:
-            by_stem.setdefault(p.stem, []).append(p)
+            by_stem.setdefault(stem, []).append((name, ext))
     out: list[tuple[str, list[str]]] = []
-    for _stem, paths in sorted(by_stem.items()):
-        raw = [p for p in paths if p.suffix.lower() in RAW_EXT]
-        primary = raw[0] if raw else paths[0]
-        out.append((str(primary), [str(p) for p in sorted(paths)]))
+    for _stem, found in sorted(by_stem.items()):
+        raw = [name for name, ext in found if ext in RAW_EXT]
+        primary = raw[0] if raw else found[0][0]
+        out.append((primary, sorted(name for name, _ext in found)))
     return out
