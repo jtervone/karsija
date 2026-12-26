@@ -14,7 +14,7 @@ analyses. The ``scan`` command writes neither. ``settings`` overrides
 has but its time is not known (events judged before schema 3 without a finished job to tell).
 
 ``shots.state``: ``present`` (in its event folder), ``moved`` (moved into the
-reject folder by ``scan --move`` or by an apply of the server) or ``missing`` (gone
+reject folder by an apply of the server) or ``missing`` (gone
 from the folder when the server last analysed the event; it keeps its decisions in
 case it comes back).
 

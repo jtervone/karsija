@@ -10,16 +10,13 @@ import pytest
 
 from karsija import actions
 from karsija.actions import (
-    REJECT_DIR,
     XMP_NS,
     UserValuesKept,
     XmpError,
     XmpWriteError,
-    move_rejects,
     xmp_set,
     xmp_values,
 )
-from karsija.analysis import Shot
 
 FIXTURES = Path(__file__).parent / "fixtures"
 RATING, LABEL = f"{{{XMP_NS}}}Rating", f"{{{XMP_NS}}}Label"
@@ -45,13 +42,6 @@ NEW_RATED = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
  </rdf:RDF>
 </x:xmpmeta>
 """
-
-
-def make_pair(tmp_path: Path, verdict: str) -> Shot:
-    raw, jpg = tmp_path / "a.nef", tmp_path / "a.jpg"
-    raw.write_bytes(b"raw")
-    jpg.write_bytes(b"jpeg")
-    return Shot(key=str(raw), files=[str(jpg), str(raw)], verdict=verdict)
 
 
 def wrapper(text: str) -> tuple[str, str]:
@@ -328,13 +318,3 @@ def test_xmp_values() -> None:
     assert xmp_values("blurry", None, 5) == (5, "Red")  # the label follows the verdict, the stars the user
     assert xmp_values("best", None, 0) == (0, "Green")
     assert xmp_values("error", "keep", 2) == (2, "")
-
-
-def test_move_rejects(tmp_path: Path) -> None:
-    shot = make_pair(tmp_path, "blurry")
-    (tmp_path / "a.nef.xmp").write_text("darktable")
-    (tmp_path / "a.xmp").write_text("digikam")
-    assert not move_rejects(shot, {"similar"})
-    assert move_rejects(shot, {"blurry", "similar"})
-    assert sorted(p.name for p in tmp_path.iterdir()) == [REJECT_DIR]
-    assert sorted(p.name for p in (tmp_path / REJECT_DIR).iterdir()) == ["a.jpg", "a.nef", "a.nef.xmp", "a.xmp"]

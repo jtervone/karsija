@@ -14,8 +14,6 @@ from collections.abc import Iterable
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
-from karsija.analysis import Shot
-
 REJECT_DIR = "_karsitut"
 
 # Every kept shot without stars of the user's own gets the same rating: higher ratings are left to the user. The best
@@ -310,19 +308,3 @@ def _write_atomic(path: Path, text: str) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
-
-
-def move_rejects(shot: Shot, kinds: set[str]) -> bool:
-    if shot.verdict not in kinds:
-        return False
-    for f in shot.files:
-        p = Path(f)
-        dest_dir = p.parent / REJECT_DIR
-        dest_dir.mkdir(exist_ok=True)
-        for extra in (p, p.with_name(p.name + ".xmp")):
-            if extra.exists():
-                shutil.move(str(extra), str(dest_dir / extra.name))
-    xmp = Path(shot.key).with_suffix(".xmp")
-    if xmp.exists():
-        shutil.move(str(xmp), str(xmp.parent / REJECT_DIR / xmp.name))
-    return True
