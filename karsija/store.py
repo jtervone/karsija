@@ -45,7 +45,7 @@ from typing import Any
 from karsija import faces
 from karsija.actions import REJECT_DIR
 from karsija.analysis import DEFAULT_SETTINGS, Shot
-from karsija.library import EVENT_DIR_RE, JPEG_EXT, read_exif
+from karsija.library import EVENT_DIR_RE, JPEG_EXT, group_shots, inside_root, read_exif
 
 CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
@@ -224,6 +224,56 @@ def _sig_files(sig: str) -> set[tuple[str, int, int]]:
     return out
 
 
+def _signature(files: list[tuple[str, os.stat_result]]) -> str:
+    """``Store.signature`` of a shot's files, given as ``(path as stored, stat)``."""
+    parts = sorted(f"{path}:{st.st_size}:{int(st.st_mtime)}" for path, st in files)
+    jpeg = any(os.path.splitext(path)[1].lower() in JPEG_EXT for path, _st in files)
+    return f"v{CACHE_VERSION if jpeg else RAW_CACHE_VERSION}|" + "|".join(parts)
+
+
+def folder_changes(root: Path, folder: Path, stored: dict[str, tuple[str, str]]) -> dict[str, int]:
+    """How the shots in an event folder differ from the event's stored shots, as the next analysis would find them:
+    ``new`` (not analysed, or no longer present when last analysed), ``changed`` (a file added, removed or modified
+    since) and ``missing`` (present when analysed, gone now; one in the reject folder ``_karsitut/`` is not missing).
+
+    ``stored``: ``key -> (sig, state)`` of the event's shots, the keys relative to ``root``. Reads the folder and
+    its reject folder once (one ``stat`` per file, nothing is opened). Raises ``OSError`` when the folder cannot be
+    listed.
+    """
+    stats: dict[str, os.stat_result] = {}
+    with os.scandir(folder) as entries:
+        for e in entries:
+            try:
+                if e.is_file():
+                    stats[e.name] = e.stat()
+            except OSError:
+                continue
+    try:
+        with os.scandir(folder / REJECT_DIR) as entries:
+            rejected = {e.name for e in entries}
+    except OSError:
+        rejected = set()
+
+    # paths as the store keeps them, built from strings: pathlib per file would take seconds in a large library
+    prefix = rel_path(root, folder) + "/"
+    new = changed = 0
+    on_disk: set[str] = set()
+    for primary, files in group_shots(stats):
+        key = prefix + primary
+        on_disk.add(key)
+        have = stored.get(key)
+        if have is None or have[1] != "present":
+            new += inside_root(root, [str(folder / f) for f in files])  # the analysis skips a link out of the library
+        elif _signature([(prefix + f, stats[f]) for f in files]) != have[0]:
+            changed += 1
+    missing = sum(
+        1
+        for key, (_sig, state) in stored.items()
+        if state == "present" and key not in on_disk and PurePosixPath(key).name not in rejected
+    )
+    return {"new": new, "changed": changed, "missing": missing}
+
+
 class Store:
     """``root``: the library root. Paths under it are stored relative to it, and the shots and paths read come out
     absolute. Without a root (tests, tools that read the database alone) paths are stored and read as they are."""
@@ -373,12 +423,7 @@ class Store:
         A shot without a JPEG has its own version: its analyses (and previews) changed when RAW orientation was
         applied, while JPEG and RAW+JPEG shots, including those imported from the old cache, stay valid.
         """
-        parts = []
-        for f in files:
-            st = os.stat(f)
-            parts.append(f"{rel_path(root, f)}:{st.st_size}:{int(st.st_mtime)}")
-        version = CACHE_VERSION if any(Path(f).suffix.lower() in JPEG_EXT for f in files) else RAW_CACHE_VERSION
-        return f"v{version}|" + "|".join(sorted(parts))
+        return _signature([(rel_path(root, f), os.stat(f)) for f in files])
 
     def event_id(self, rel_path: str) -> int:
         """Return the id of an event folder (``YYYY/YYYY-MM-DD...`` relative to the root), creating it if needed."""
@@ -533,10 +578,12 @@ class Store:
 
     def mark_missing(self, event_id: int, on_disk: set[str]) -> None:
         """After scanning an event folder: shots not found are ``missing`` and lose their group and suggestion,
-        missing shots that are back are ``present`` again. Moved shots are left alone."""
+        missing shots that are back are ``present`` again, and so are moved shots put back into the folder by hand (an
+        unchanged file is a cache hit, which would not store it again). Moved shots not in the folder are left alone.
+        """
         on_disk = {self.to_rel(k) for k in on_disk}
         rows = self.db.execute(
-            "SELECT key, state FROM shots WHERE event_id = ? AND state IN ('present', 'missing')", (event_id,)
+            "SELECT key, state FROM shots WHERE event_id = ? AND state IN ('present', 'missing', 'moved')", (event_id,)
         ).fetchall()
         self.db.executemany(
             "UPDATE shots SET state = 'missing', group_id = NULL, auto_verdict = NULL, reason = NULL, face_rank = '' "
@@ -545,7 +592,7 @@ class Store:
         )
         self.db.executemany(
             "UPDATE shots SET state = 'present' WHERE key = ?",
-            [(k,) for k, st in rows if st == "missing" and k in on_disk],
+            [(k,) for k, st in rows if st in ("missing", "moved") and k in on_disk],
         )
 
     def save_verdicts(self, shots: list[Shot]) -> None:
