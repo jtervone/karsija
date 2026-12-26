@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { position } from '../../karsija/static/event.js';
-import { clampZoom, fmtAperture, fmtExposure, fmtFocal, fmtIso, fmtShare, guessSize, layout, pan, zoomAt, zoomLabel,
+import { clampZoom, faceText, fmtAperture, fmtExposure, fmtFocal, fmtIso, fmtShare, guessSize, layout, pan, zoomAt, zoomLabel,
   zoomScale }
   from '../../karsija/static/loupe.js';
 import { Order } from '../../karsija/static/review.js';
@@ -110,4 +110,13 @@ test('position among the shown shots', () => {
   assert.equal(position(order, 4), 'Kuva 3 / 3');
   assert.equal(position(order, 4, { candidates: true, groups: false, unreviewed: true }),
     'Kuva 3 / 3 · suodatettu: vain ehdokkaat, vain tarkastamattomat');
+});
+
+test('faces: how many, their sharpness and whether they decided the best', () => {
+  assert.equal(faceText({ faces: -1, face_sharp: 0, face_rank: '' }), null);       // no face model
+  assert.equal(faceText({ faces: 0, face_sharp: 0, face_rank: '' }), null);
+  assert.equal(faceText({ faces: 2, face_sharp: 1234.4, face_rank: '', error: 'x' }), null);
+  assert.match(faceText({ faces: 1, face_sharp: 86.6, face_rank: '' }), /^1 · terävyys 87$/);
+  assert.match(faceText({ faces: 2, face_sharp: 50, face_rank: 'decided' }), /ratkaisivat ryhmän parhaan$/);
+  assert.match(faceText({ faces: 2, face_sharp: 50, face_rank: 'agreed' }), /kasvojen mukaan sama ryhmän paras$/);
 });

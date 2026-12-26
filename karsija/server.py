@@ -54,7 +54,7 @@ UI_CSP = (
 )
 _SHOT_COLS = (
     "id, event_id, key, files, sig, taken, sharp, sharp_global, clip_hi, clip_lo, error, group_id, "
-    "auto_verdict, reason, user_verdict, rating, decided_at, state"
+    "auto_verdict, reason, faces, face_sharp, face_rank, user_verdict, rating, decided_at, state"
 )
 
 
