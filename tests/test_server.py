@@ -1082,3 +1082,51 @@ def test_values_an_apply_wrote_are_not_the_users_own(own: Server) -> None:
     assert (own.root / EVENT / "sharp.xmp").exists()
     assert analyse(own)["status"] == "done"
     assert own.shots()["sharp.jpg"]["xmp_rating"] is None
+
+
+def test_library_changes(own: Server) -> None:
+    (own.root / "2025" / "2025-08-01-new").mkdir()
+    (own.root / "2025" / "2025-08-01-new" / "a.jpg").write_bytes(b"x")  # not analysed: not checked
+    own.client.get("/api/library")
+    changes = own.client.get("/api/library/changes").json()
+    assert changes["events"] == {} and changes["seconds"] >= 0
+
+    event = own.root / EVENT
+    shutil.copy(event / "sharp.jpg", event / "added.jpg")
+    os.utime(event / BURST[0], (1, 1))
+    (event / "_karsitut").mkdir()
+    (event / BURST[1]).rename(event / "_karsitut" / BURST[1])
+    (event / BURST[2]).unlink()
+    changes = own.client.get("/api/library/changes").json()["events"]
+    assert changes == {str(own.event_id): {"new": 1, "changed": 1, "missing": 1}}
+
+    assert analyse(own)["status"] == "done"
+    assert own.client.get("/api/library/changes").json()["events"] == {}
+
+
+def test_library_changes_skip_an_unreadable_folder(own: Server) -> None:
+    shutil.copy(own.root / EVENT / "sharp.jpg", own.root / EVENT / "added.jpg")
+    shutil.rmtree(own.root / EVENT)  # gone since the analysis: nothing to compare with
+    assert own.client.get("/api/library/changes").json()["events"] == {}
+
+
+def test_a_moved_shot_put_back_by_hand_is_present_again(own: Server) -> None:
+    """A shot Toteuta moved into _karsitut/ and then moved back (its file unchanged) is taken back by the analysis,
+    so Kirjasto stops counting it as new."""
+    event = own.root / EVENT
+    shot = own.shots()[BURST[1]]
+    (event / "_karsitut").mkdir()
+    (event / BURST[1]).rename(event / "_karsitut" / BURST[1])
+    with sqlite3.connect(own.db) as db:
+        db.execute("UPDATE shots SET state = 'moved' WHERE id = ?", (shot["id"],))
+    db.close()
+    assert own.client.get("/api/library/changes").json()["events"] == {}  # moved: neither missing nor new
+
+    (event / "_karsitut" / BURST[1]).rename(event / BURST[1])
+    assert own.client.get("/api/library/changes").json()["events"] == {
+        str(own.event_id): {"new": 1, "changed": 0, "missing": 0}
+    }
+    job = analyse(own)
+    assert job["status"] == "done" and job["total"] == 0  # unchanged file: a cache hit
+    assert own.shots()[BURST[1]]["state"] == "present"
+    assert own.client.get("/api/library/changes").json()["events"] == {}

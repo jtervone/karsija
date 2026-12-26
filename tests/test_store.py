@@ -14,7 +14,16 @@ from conftest import EXIF_META, Library
 from karsija import store as store_module
 from karsija.actions import xmp_set
 from karsija.analysis import DEFAULT_SETTINGS, Shot
-from karsija.store import CACHE_VERSION, RAW_CACHE_VERSION, SCHEMA, SCHEMA_VERSION, UNSET, Store, default_db_path
+from karsija.store import (
+    CACHE_VERSION,
+    RAW_CACHE_VERSION,
+    SCHEMA,
+    SCHEMA_VERSION,
+    UNSET,
+    Store,
+    default_db_path,
+    folder_changes,
+)
 
 
 def make_shot(path: Path) -> Shot:
@@ -306,6 +315,8 @@ def test_mark_missing(tmp_path: Path) -> None:
     assert [s.key for s in store.event_shots(event)] == [a.key]
     store.mark_missing(event, {a.key, b.key})
     assert state()[1] == ("present", None, None)
+    store.mark_missing(event, {a.key, b.key, c.key})  # moved back into the folder by hand
+    assert state()[2] == ("present", 1, "keep")
 
 
 def test_settings_in_effect(tmp_path: Path) -> None:
@@ -619,3 +630,47 @@ def test_refresh_xmp_passes_over_odd_and_huge_files(
     assert store.refresh_xmp([str(event / "a.jpg"), str(event / "b.jpg")]) == 2
     assert sidecar_values(store, "2025/2025-06-01-x/a.jpg") == (None, "", "")
     assert sidecar_values(store, "2025/2025-06-01-x/b.jpg") == (None, "", "b.xmp: liian suuri sivutiedostoksi")
+
+
+def test_folder_changes(tmp_path: Path) -> None:
+    root = tmp_path / "lib"
+    folder = root / "2025" / "2025-06-01-x"
+    folder.mkdir(parents=True)
+    for n in ["same.jpg", "edited.jpg", "paired.NEF", "deleted.jpg", "culled.jpg", "gone.jpg", "back.jpg", "moved.jpg"]:
+        (folder / n).write_bytes(b"x")
+    (folder / "paired.jpg").write_bytes(b"x")
+
+    def stored(name: str, *files: str, state: str = "present") -> tuple[str, tuple[str, str]]:
+        paths = [str(folder / f) for f in (files or [name])]
+        return f"2025/2025-06-01-x/{name}", (Store.signature(paths, root), state)
+
+    shots = dict(
+        [
+            stored("same.jpg"),
+            stored("edited.jpg"),
+            stored("paired.NEF", "paired.NEF"),  # its JPEG was added since
+            stored("deleted.jpg"),
+            stored("culled.jpg"),
+            stored("gone.jpg", state="missing"),  # already missing when analysed: not counted again
+            stored("back.jpg", state="missing"),  # missing then, back now: new
+            stored("moved.jpg", state="moved"),  # moved by an apply: not missing, and back here it is new
+        ]
+    )
+    for n in ["gone.jpg", "back.jpg", "moved.jpg"]:
+        (folder / n).unlink()  # not here when analysed
+    assert folder_changes(root, folder, shots) == {"new": 0, "changed": 1, "missing": 0}
+
+    (folder / "new.jpg").write_bytes(b"x")
+    (folder / "new.xmp").write_bytes(b"x")  # a sidecar is no shot
+    (folder / ".hidden.jpg").write_bytes(b"x")
+    os.utime(folder / "edited.jpg", (1, 1))
+    (folder / "deleted.jpg").unlink()
+    (folder / "back.jpg").write_bytes(b"x")
+    (folder / "moved.jpg").write_bytes(b"x")  # restored by hand
+    (folder / "_karsitut").mkdir()
+    (folder / "culled.jpg").rename(folder / "_karsitut" / "culled.jpg")
+    (folder / "_karsitut" / "other.jpg").write_bytes(b"x")  # what the reject folder holds is no new shot
+    assert folder_changes(root, folder, shots) == {"new": 3, "changed": 2, "missing": 1}
+
+    with pytest.raises(OSError):
+        folder_changes(root, root / "2025" / "2025-06-02-gone", shots)
