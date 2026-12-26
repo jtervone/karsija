@@ -185,21 +185,27 @@ def analyse_file(
 # Decisions
 # --------------------------------------------------------------------------- #
 def group_shots(shots: list[Shot], max_gap: float, max_hamming: int, min_hist: float) -> None:
-    """Chain consecutive shots that are close in time AND look alike."""
+    """Chain consecutive shots of the same camera that are close in time AND look alike.
+
+    Each camera (``exif["camera"]``) has its own chain, so the interleaved bursts of two cameras shooting the same
+    moment form a group each. Shots without a camera in their EXIF share one chain. Group ids run from 1 in the
+    capture-time order of each group's first shot.
+    """
     ok = sorted((s for s in shots if not s.error), key=lambda s: s.taken)
     gid = 0
-    prev: Shot | None = None
+    prev_of: dict[str, Shot] = {}  # camera ("" = unknown) -> last shot of its chain
     for s in ok:
+        camera = str(s.exif.get("camera") or "")
+        prev = prev_of.get(camera)
+        prev_of[camera] = s
         if prev is not None and (s.taken - prev.taken) <= max_gap:
             hd = hamming(s.dhash, prev.dhash)
             hs = hist_similarity(s.hist, prev.hist)
             if hd <= max_hamming or (hd <= max_hamming * 2 and hs >= min_hist):
                 s.group = prev.group
-                prev = s
                 continue
         gid += 1
         s.group = gid
-        prev = s
 
 
 def group_and_judge(shots: list[Shot], settings: dict[str, float]) -> None:
