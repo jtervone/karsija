@@ -110,6 +110,73 @@ def test_judge_sim_keep() -> None:
     assert shots[1].reason == "lähes yhtä terävä kuin ryhmän paras (96%)"
 
 
+def exposed(name: str, sharp: float, clip_hi: float, clip_lo: float = 0.0, group: int = 1) -> Shot:
+    return Shot(key=name, files=[name], sharp=sharp, group=group, clip_hi=clip_hi, clip_lo=clip_lo)
+
+
+def test_judge_nearly_as_sharp_better_exposed_wins() -> None:
+    # the issue's case: 60 % blown highlights, 0.1 % sharper
+    shots = [exposed("blown", 100.1, 0.6), exposed("good", 100, 0.01)]
+    judge(shots, **DEFAULTS)
+    assert verdicts(shots) == {"blown": "similar", "good": "best"}
+    blown, good = shots
+    assert good.reason == "2 samankaltaista, valotus ratkaisi (leikkautunut 1%)"
+    assert blown.reason == "ryhmän parhaan valotus on parempi (100% parhaasta, leikkautunut 60%, parhaalla 1%)"
+    assert "terävämpi" not in blown.reason
+
+
+def test_judge_exposure_counts_crushed_shadows() -> None:
+    shots = [exposed("dark", 100, 0.0, clip_lo=0.3), exposed("good", 97, 0.0)]
+    judge(shots, **DEFAULTS)
+    assert verdicts(shots) == {"dark": "similar", "good": "best"}
+
+
+def test_judge_clearly_sharper_still_wins() -> None:
+    shots = [exposed("sharp", 100, 0.6), exposed("soft", 90, 0.0)]
+    judge(shots, **DEFAULTS)
+    assert verdicts(shots) == {"sharp": "best", "soft": "similar"}
+    assert shots[0].reason == "2 samankaltaista"
+    assert shots[1].reason == "ryhmän paras on terävämpi (90% parhaasta)"
+
+
+def test_judge_small_clipping_difference_keeps_the_sharpest() -> None:
+    shots = [exposed("a", 100, 0.02), exposed("b", 99, 0.01)]
+    judge(shots, **DEFAULTS)
+    assert verdicts(shots) == {"a": "best", "b": "similar"}
+    assert shots[0].reason == "2 samankaltaista"
+
+
+def test_judge_exposure_picks_least_clipped_of_the_close_ones() -> None:
+    shots = [exposed("a", 100, 0.5), exposed("b", 98, 0.2), exposed("c", 96, 0.05), exposed("d", 80, 0.0)]
+    judge(shots, **DEFAULTS)
+    assert verdicts(shots) == {"a": "similar", "b": "similar", "c": "best", "d": "similar"}
+    # "b" is sharper than the best, "d" is not
+    assert shots[1].reason.startswith("ryhmän parhaan valotus on parempi")
+    assert shots[3].reason == "ryhmän paras on terävämpi (83% parhaasta)"
+
+
+def test_judge_exposure_sim_keep_reason() -> None:
+    shots = [exposed("blown", 101, 0.6), exposed("good", 100, 0.0)]
+    judge(shots, **{**DEFAULTS, "sim_keep": 0.95})
+    assert verdicts(shots) == {"blown": "keep", "good": "best"}
+    assert shots[0].reason == (
+        "yhtä terävä tai terävämpi mutta ryhmän parhaan valotus on parempi (101%, leikkautunut 60%, parhaalla 0%)"
+    )
+
+
+def test_judge_exact_tie_does_not_claim_sharper() -> None:
+    shots = [exposed("a", 100, 0.0), exposed("b", 100, 0.0)]
+    judge(shots, **DEFAULTS)
+    assert shots[1].reason == "yhtä terävä kuin ryhmän paras (100% parhaasta)"
+
+
+def test_judge_exposure_does_not_lift_a_blurry_shot() -> None:
+    # median 100: "b" is blurry (under 0.25 x median) and never competes on exposure with "a"
+    shots = [exposed("a", 100, 0.6), exposed("b", 20, 0.0), exposed("c", 100, 0.0, group=2)]
+    judge(shots, **DEFAULTS)
+    assert verdicts(shots) == {"a": "best", "b": "blurry", "c": "keep"}
+
+
 def test_judge_blurry() -> None:
     # median 100: "b" is below rel_blur * median, "d" below abs_blur, "c" is the blurry best of its group
     shots = [
