@@ -305,7 +305,8 @@ shake, which smears detail along one direction, scores low. A shot's sharpness i
 tiles: a shallow depth-of-field shot with a sharp subject scores high, a missed focus has no sharp tiles. The
 number has no unit; it depends on the camera, the scene and the image size, which is why the histogram helps.
 
-Grouping (within an event, shots in capture-time order; a shot joins the previous shot's group when both hold):
+Grouping (within an event, shots in capture-time order; a shot joins the group of the previous shot of the same
+camera when both hold):
 
 - **`gap`** (default 3 s, 0–3600): the most seconds between two consecutive shots of a group. Raise it if bursts
   with pauses split into several groups, lower it if separate moments are lumped together.
@@ -313,6 +314,11 @@ Grouping (within an event, shots in capture-time order; a shot joins the previou
   difference hash (dHash) of the image. Up to twice this is still allowed when the colour histograms are nearly the
   same. Raise it to group shots with more movement or reframing, lower it if shots of different subjects end up
   together.
+
+Each camera, as named in the shots' EXIF, is chained on its own, so when two cameras shoot the same moment, their
+interleaved bursts still form a group each. Shots without a camera in their EXIF are chained together, as if from
+one camera. Two bodies of the same model count as one camera (no serial number is stored), so their interleaved
+shots are compared with each other as before. Groups are numbered in the order of their first shot.
 
 Judging:
 

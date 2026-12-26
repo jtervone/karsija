@@ -58,6 +58,64 @@ def test_burst_forms_one_group(analysed: dict[str, Shot]) -> None:
     assert burst_groups.isdisjoint(others)
 
 
+def burst_shot(name: str, taken: float, look: int, camera: str | None) -> Shot:
+    """A hand-made analysed shot: shots of the same ``look`` (0 or 1) look alike, those of different ones do not."""
+    return Shot(
+        key=name,
+        files=[name],
+        taken=taken,
+        dhash=("00" if look == 0 else "ff") * 32,
+        hist=[1.0, 0.0, 0.5, 0.0] if look == 0 else [0.0, 1.0, 0.0, 0.5],
+        exif={} if camera is None else {"camera": camera},
+    )
+
+
+def interleaved(cam_a: str | None, cam_b: str | None, n: int = 4) -> list[Shot]:
+    """Two bursts of ``n`` shots 0.5 s apart, one per camera, alternating: a0 b0 a1 b1 …"""
+    shots = []
+    for i in range(n):
+        shots.append(burst_shot(f"a{i}", 100.0 + i, 0, cam_a))
+        shots.append(burst_shot(f"b{i}", 100.5 + i, 1, cam_b))
+    return shots
+
+
+def groups_of(shots: list[Shot]) -> dict[str, int]:
+    return {s.key: s.group for s in shots}
+
+
+def test_interleaved_bursts_of_two_cameras_form_a_group_each() -> None:
+    shots = interleaved("NIKON Z 6", "Canon EOS R5")
+    group_shots(shots, 3.0, 40, 0.9)
+    g = groups_of(shots)
+    assert {g[f"a{i}"] for i in range(4)} == {1}  # ids in the time order of each group's first shot
+    assert {g[f"b{i}"] for i in range(4)} == {2}
+
+
+def test_shots_without_camera_are_grouped_as_before() -> None:
+    # without a camera the bursts cannot be told apart: each shot only meets the previous one, as before
+    shots = interleaved(None, None)
+    group_shots(shots, 3.0, 40, 0.9)
+    assert sorted(s.group for s in shots) == list(range(1, 9))
+    # those without a camera still chain with each other, beside a camera's burst
+    shots = interleaved("NIKON Z 6", None)
+    group_shots(shots, 3.0, 40, 0.9)
+    g = groups_of(shots)
+    assert {g[f"a{i}"] for i in range(4)} == {1}
+    assert {g[f"b{i}"] for i in range(4)} == {2}
+
+
+def test_group_ids_unique_and_in_time_order_across_cameras() -> None:
+    shots = interleaved("A", "B", n=2) + [
+        burst_shot("a_later", 110.0, 0, "A"),  # past the gap: a new group of camera A
+        burst_shot("b_later", 110.2, 0, "B"),  # looks like camera A's shots, but another camera
+        burst_shot("broken", 105.0, 0, "A"),
+    ]
+    shots[-1].error = "OSError: broken"
+    group_shots(shots, 3.0, 40, 0.9)
+    g = groups_of(shots)
+    assert g == {"a0": 1, "b0": 2, "a1": 1, "b1": 2, "a_later": 3, "b_later": 4, "broken": -1}
+
+
 def test_verdicts_on_synthetic_library(analysed: dict[str, Shot]) -> None:
     shots = list(analysed.values())
     group_shots(shots, 3.0, 40, 0.9)
