@@ -94,14 +94,16 @@ and reloads the counts by itself.
 
 ### Tapahtuma
 
-An event's name opens **Tapahtuma** (`#/event/<id>`), the review grid. Similar shots (bursts, repeats) sit together
-in a box, single shots without one. A card's colour is the automatic verdict (green best, grey keep, amber similar,
-red blurry, purple error), with its suggestion (*→ pidä* / *→ hylkää*), the reason and the sharpness (in a group
-also as % of the group's sharpest). Your own decision is a badge in the corner (✓ kept, ✕ rejected and dimmed) and
-the stars at the bottom; without one, the suggestion stands. **Vain ehdokkaat** shows only shots judged similar or
-blurry, **Vain ryhmät** only groups of more than one shot, **Vain tarkastamattomat** only shots without a decision
-(a shot decided meanwhile stays until the filters change or the event reloads, e.g. when an analysis ends). A click
-picks a shot, a double-click opens it (like Enter). The whole event can be reviewed with the keyboard (see
+An event's name opens **Tapahtuma** (`#/event/<id>`), the review grid. Similar shots (bursts, repeats) sit together in a
+box, single shots without one. A card's colour is the automatic verdict (green best, grey keep, amber similar, red
+blurry, purple error), with its suggestion (*→ pidä* / *→ hylkää*), the reason and the sharpness (in a group also as %
+of the group's sharpest). Your own decision is a badge in the corner (✓ kept, ✕ rejected and dimmed) and the stars at
+the bottom; without one, the suggestion stands. A rating or label given in another program (darktable, digiKam,
+Lightroom) shows in the top left corner, apart from karsija's stars: *XMP ★★★★* in light blue, the label as a coloured
+dot (see [Ratings from other programs](#ratings-from-other-programs)). **Vain ehdokkaat** shows only shots judged
+similar or blurry, **Vain ryhmät** only groups of more than one shot, **Vain tarkastamattomat** only shots without a
+decision (a shot decided meanwhile stays until the filters change or the event reloads, e.g. when an analysis ends). A
+click picks a shot, a double-click opens it (like Enter). The whole event can be reviewed with the keyboard (see
 [Keyboard shortcuts](#keyboard-shortcuts)).
 
 Decisions show at once and are saved in the background, one at a time in the order they were made. A decision the
@@ -134,7 +136,8 @@ place, labelled *ladataan…*. If the full preview cannot be made, the stage say
 too small to judge sharpness from.
 
 Beside the image: where the shot is among the shown ones (and which filters hide the others), your decision and
-stars, the automatic verdict with its suggestion and reason, the sharpness (in a group also as % of the group's
+stars, under **Muu ohjelma** the rating and label given in another program (and a sidecar that could not be read,
+with why), the automatic verdict with its suggestion and reason, the sharpness (in a group also as % of the group's
 sharpest), blown highlights and crushed shadows (% of the pixels), the capture time, and the shutter speed,
 aperture, ISO, focal length (and its 35 mm equivalent when the camera stores another), camera and lens when the
 file's EXIF has them, and the shot's files (RAW and JPEG). Every key except Enter works in the loupe as in the grid,
@@ -143,14 +146,14 @@ where it was left, scrolled only as far as the current shot needs.
 
 ### Vertailu
 
-C opens **Vertailu** (`#/event/<id>/compare/<group>`) for the current shot's group: its shown shots side by side,
-best first (the one judged best, then by sharpness, shots that could not be analysed last), two or three in a row
-(three in a 2 × 2 grid on a window under 72rem), four in a 2 × 2 grid; on a narrow window one under another, and the
-page scrolls. A larger group shows four at a time: ← → move the selection within the group, and the panes follow it
-only as far as they need. Above the panes: which of the comparable groups this is, how many shots it shows (and how
-many a filter hides), the active filters and, in a larger group, which four are shown. Under each pane: the
-automatic verdict and its suggestion, your decision and stars, the sharpness with its % of the group's sharpest, and
-the file name. A click selects a pane; P, X, 0–5 and U apply to the selected one, and Enter opens it in the loupe.
+C opens **Vertailu** (`#/event/<id>/compare/<group>`) for the current shot's group: its shown shots side by side, best
+first (the one judged best, then by sharpness, shots that could not be analysed last), two or three in a row (three in a
+2 × 2 grid on a window under 72rem), four in a 2 × 2 grid; on a narrow window one under another, and the page scrolls. A
+larger group shows four at a time: ← → move the selection within the group, and the panes follow it only as far as they
+need. Above the panes: which of the comparable groups this is, how many shots it shows (and how many a filter hides),
+the active filters and, in a larger group, which four are shown. Under each pane: the automatic verdict and its
+suggestion, your decision and stars (and another program's, *XMP ★…*), the sharpness with its % of the group's sharpest,
+and the file name. A click selects a pane; P, X, 0–5 and U apply to the selected one, and Enter opens it in the loupe.
 
 A click on the selected pane, or Z, zooms every pane in to the same spot: around the pointer when it is over a pane,
 otherwise around the centre of the selected pane (or, if its image would not enlarge, of the first one whose image
@@ -278,6 +281,29 @@ Toteuta and `scan --write-xmp` write the rating and label the same way:
   read-only, none of that photo's sidecars is changed.
 - The other data survives, but the file is re-serialised, so its layout can change (e.g. line breaks between
   attributes, where namespaces are declared, quote style).
+
+### Ratings from other programs
+
+The server's analysis also reads `xmp:Rating` and `xmp:Label` from each shot's sidecars (the same ones Toteuta
+writes), so stars and labels given in darktable, digiKam or Lightroom show in the grid, the loupe and Vertailu,
+apart from the stars given in karsija. They are only shown: karsija's own stars and decisions are not set from them.
+
+- **A shot with stars of your own (1–5) is not suggested for rejection.** Were it judged blurry or similar, it is
+  judged a keep instead, and its reason begins with *omat tähdet (N) sivutiedostossa, ei ehdoteta hylättäväksi*,
+  followed by why it would have been a candidate. It no longer counts as a cull candidate, and accepting its group's
+  suggestion keeps it. A rating of 0 (none) or -1 (rejected there) protects nothing.
+- **Values karsija wrote itself are not yours**: a sidecar whose content is exactly what an apply not yet restored
+  wrote into it, or one such an apply last wrote and another program has rewritten since, with the rating and label
+  that apply would write (3, 5, 1, -1 or the shot's stars in karsija; Green, Yellow, Red or none). Neither are the
+  pairs only karsija's verdicts give, as `scan --write-xmp` writes them: 5 / Green, 1 / Yellow, -1 / Red (a pair
+  you gave by hand in exactly that combination is taken as karsija's too).
+- With several sidecars, the highest rating of them and the first label count. A rating that is not a number in
+  -1..5 counts as none.
+- **A changed sidecar is noticed at the next analysis** (Analysoi, Analysoi uudelleen, Analysoi kaikki) without
+  analysing the image again: each sidecar is read only when its name, size or modification time differs from when
+  it was last read. A settings change judges again with the values last read.
+- **A sidecar that is not valid XMP or cannot be read fails nothing**: it counts as having no values, and the loupe
+  says which sidecar it is and why. The other sidecars of the shot are still read.
 
 ### Network
 
@@ -512,6 +538,10 @@ analysed without error, in ascending order) and `median_sharp`, their median as 
 count, the mean of the middle two): `rel_blur` × `median_sharp` is the relative blur limit.
 
 ### Shots and decisions
+
+Every shot also has `xmp_rating` (-1..5, or `null`) and `xmp_label` (`""` when none), the rating and label of
+the user's own in its sidecars (see [Ratings from other programs](#ratings-from-other-programs)), and `xmp_error`,
+the sidecars that could not be read and why (`""` when none).
 
 `GET /api/shots/{id}` returns one shot with its `exif`, which the shots of `/api/events/{id}` leave out:
 `datetime_original`, `exposure_time` (seconds), `f_number`, `iso`, `focal_length` and `focal_length_35mm` (mm),

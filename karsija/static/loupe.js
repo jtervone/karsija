@@ -1,7 +1,7 @@
 // Loupe: one shot at full preview size, fitted or zoomed in (to its full-resolution image), with its metadata beside
 // it.
 import { api } from './api.js';
-import { DECISIONS, DecisionBadge, Stars, VERDICTS } from './grid.js';
+import { DECISIONS, DecisionBadge, Stars, VERDICTS, labelColour, xmpValues } from './grid.js';
 import { SUGGESTION } from './review.js';
 import { fmt, html, preload, useEffect, useLayoutEffect, useRef, useState } from './ui.js';
 
@@ -284,6 +284,23 @@ export function faceText(shot) {
   return text;
 }
 
+/**
+ * The rating and label given in another program (read from the sidecars), and the sidecars that could not be
+ * read; nothing when there are neither.
+ */
+function XmpRow({ shot }) {
+  const values = xmpValues(shot);
+  if (!values && !shot.xmp_error) return null;
+  const colour = values && labelColour(values.label);
+  return html`<dt title="arvio ja väritunniste XMP-sivutiedostosta, annettu toisessa ohjelmassa">Muu ohjelma</dt>
+    <dd class="xmp" title=${values?.text}>
+      ${values?.stars && html`<span class="xmp-stars">${values.stars}</span>`}
+      ${values?.label && html`${values.stars && ' '}<span class="xmp-label" style=${colour ? { color: colour } : undefined}>
+        ${colour && '● '}${values.label}</span>`}
+      ${shot.xmp_error && html`<div class="warn">sivutiedostoa ei voi lukea: ${shot.xmp_error}</div>`}
+    </dd>`;
+}
+
 /** The shot's metadata. `best`: sharpness of its group's sharpest shot, when the group has more than one. */
 function Meta({ shot, best, position, exif, exifError }) {
   const auto = shot.auto_verdict;
@@ -302,6 +319,7 @@ function Meta({ shot, best, position, exif, exifError }) {
           ei päätöstä${suggestion ? `, ehdotus ${DECISIONS[suggestion]}` : ''}</span>`}
         ${shot.rating != null && ' '}<${Stars} rating=${shot.rating} />
       </dd>
+      <${XmpRow} shot=${shot} />
       <dt>Arvio</dt>
       <dd><span class="auto">${VERDICTS[auto] ?? 'ei arviota'}</span>${suggestion && ` → ${DECISIONS[suggestion]}`}
         ${shot.reason && html`<div class="reason">${shot.reason}</div>`}</dd>

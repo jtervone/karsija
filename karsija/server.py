@@ -55,7 +55,8 @@ UI_CSP = (
 )
 _SHOT_COLS = (
     "id, event_id, key, files, sig, taken, sharp, sharp_global, clip_hi, clip_lo, error, group_id, "
-    "auto_verdict, reason, faces, face_sharp, face_rank, user_verdict, rating, decided_at, state"
+    "auto_verdict, reason, faces, face_sharp, face_rank, user_verdict, rating, decided_at, state, "
+    "xmp_rating, xmp_label, xmp_error"
 )
 
 
@@ -234,6 +235,11 @@ class JobRunner:
                     eid, sig = futs[fut]
                     store.put(eid, fut.result(), sig)
                     self._publish(store, job_id, done=done)
+
+            # the ratings given in other programs, read again only from sidecars changed since (no image analysis)
+            for keys in on_disk.values():
+                store.refresh_xmp(keys)
+                store.commit()
 
             store.begin_write()  # a settings change waits, or has already re-judged: no stale verdicts
             settings = store.settings()

@@ -146,3 +146,15 @@ def test_judge_only_errors() -> None:
     shots = [shot("x", 0, -1, error="OSError: boom")]
     judge(shots, **DEFAULTS)
     assert verdicts(shots) == {"x": "error"}
+
+
+def test_judge_does_not_suggest_rejecting_the_users_own_stars() -> None:
+    # "b" is similar and "c" blurry, but both have stars given in another program; -1 or 0 there protects nothing
+    shots = [shot("a", 100, 1), shot("b", 90, 1), shot("c", 5, 2), shot("d", 90, 1), shot("e", 5, 3)]
+    shots[1].own_rating, shots[2].own_rating, shots[3].own_rating, shots[4].own_rating = 4, 1, -1, 0
+    judge(shots, **DEFAULTS)
+    assert verdicts(shots) == {"a": "best", "b": "keep", "c": "keep", "d": "similar", "e": "blurry"}
+    assert shots[1].reason == (
+        "omat tähdet (4) sivutiedostossa, ei ehdoteta hylättäväksi; ryhmän paras on terävämpi (90% parhaasta)"
+    )
+    assert shots[2].reason.startswith("omat tähdet (1) sivutiedostossa, ei ehdoteta hylättäväksi; ")

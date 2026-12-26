@@ -18,6 +18,10 @@ reject folder by ``scan --move`` or by an apply of the server) or ``missing`` (g
 from the folder when the server last analysed the event; it keeps its decisions in
 case it comes back).
 
+``shots.xmp_rating``/``xmp_label``: the rating and label of the user's own in a shot's sidecars, read by the server's
+analysis whenever the sidecars changed (``refresh_xmp``); a rating of 1-5 keeps the shot from being suggested for
+rejection (``analysis.judge``).
+
 ``applies`` and ``apply_ops`` log what the server's Toteuta did in the library, so
 Palauta karsitut can reverse it (see ``apply.py``).
 
@@ -43,13 +47,22 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from karsija import faces
-from karsija.actions import REJECT_DIR
+from karsija.actions import (
+    OWN_LABEL_VALUES,
+    OWN_PAIRS,
+    OWN_RATING_VALUES,
+    REJECT_DIR,
+    XmpError,
+    existing_sidecars,
+    xmp_read,
+)
 from karsija.analysis import DEFAULT_SETTINGS, Shot
-from karsija.library import EVENT_DIR_RE, JPEG_EXT, read_exif
+from karsija.library import EVENT_DIR_RE, JPEG_EXT, inside_root, read_exif
 
 CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
+XMP_SIG_VERSION = 1  # shots.xmp_sig: a new version reads every sidecar again
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -83,7 +96,11 @@ CREATE TABLE IF NOT EXISTS shots (
     user_verdict TEXT CHECK (user_verdict IN ('keep', 'reject')),
     rating       INTEGER CHECK (rating BETWEEN 0 AND 5),
     decided_at   REAL,
-    state        TEXT NOT NULL DEFAULT 'present' CHECK (state IN ('present', 'moved', 'missing'))
+    state        TEXT NOT NULL DEFAULT 'present' CHECK (state IN ('present', 'moved', 'missing')),
+    xmp_sig      TEXT NOT NULL DEFAULT '',      -- the sidecars xmp_rating and xmp_label were read from (refresh_xmp)
+    xmp_rating   INTEGER,                       -- the user's own rating in the sidecars (-1..5), NULL if none
+    xmp_label    TEXT NOT NULL DEFAULT '',      -- the user's own label in the sidecars
+    xmp_error    TEXT NOT NULL DEFAULT ''       -- sidecars that could not be read, and why
 );
 CREATE INDEX IF NOT EXISTS shots_event ON shots(event_id);
 CREATE TABLE IF NOT EXISTS settings (
@@ -248,6 +265,8 @@ class Store:
             self._upgrade_to_5()
         if version in (1, 2, 3, 4, 5):
             self._upgrade_to_6()
+        if version in (1, 2, 3, 4, 5, 6):
+            self._upgrade_to_7()
         self.db.executescript(SCHEMA)
         if version < SCHEMA_VERSION:
             self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -355,6 +374,22 @@ class Store:
             logs = self.db.execute("SELECT id, log FROM applies").fetchall()
             self.db.executemany("UPDATE applies SET log = ? WHERE id = ?", [(strip(log), i) for i, log in logs])
         self.db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?)", (old or "/",))
+        self.db.commit()
+
+    def _upgrade_to_7(self) -> None:
+        """Schema 7 keeps the rating and label of the user's own in a shot's sidecars. They are read at the next
+        analysis (``refresh_xmp``), without analysing the images again."""
+        if not self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'shots'").fetchone():
+            return
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(shots)")}
+        for col, decl in (
+            ("xmp_sig", "TEXT NOT NULL DEFAULT ''"),
+            ("xmp_rating", "INTEGER"),
+            ("xmp_label", "TEXT NOT NULL DEFAULT ''"),
+            ("xmp_error", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE shots ADD COLUMN {col} {decl}")
         self.db.commit()
 
     def to_rel(self, path: str | Path) -> str:
@@ -523,13 +558,98 @@ class Store:
         )
 
     def event_shots(self, event_id: int, keys: set[str] | None = None) -> list[Shot]:
-        """Analysed shots of an event that are still in place (not moved), optionally only the given keys."""
+        """Analysed shots of an event that are still in place (not moved), optionally only the given keys, with the
+        rating of the user's own in their sidecars (``own_rating``)."""
         rows = self.db.execute(
-            f"SELECT key, {', '.join(_METRICS)}, exif, files FROM shots WHERE event_id = ? AND state = 'present'",
+            f"SELECT key, xmp_rating, {', '.join(_METRICS)}, exif, files FROM shots "
+            "WHERE event_id = ? AND state = 'present'",
             (event_id,),
         ).fetchall()
         wanted = None if keys is None else {self.to_rel(k) for k in keys}
-        return [self._shot(r[0], r[1:]) for r in rows if wanted is None or r[0] in wanted]
+        out = []
+        for r in rows:
+            if wanted is None or r[0] in wanted:
+                shot = self._shot(r[0], r[2:])
+                shot.own_rating = r[1]
+                out.append(shot)
+        return out
+
+    def refresh_xmp(self, keys: Collection[str]) -> int:
+        """Read the rating and label of the user's own from the sidecars of these shots (keys as absolute paths)
+        whose sidecars changed since they were last read (``xmp_sig``: name, size and mtime of each). Returns the
+        number of shots read.
+
+        Values karsija wrote itself are not the user's own (``karsija_values``). A sidecar that cannot be read or is
+        not valid XMP counts as none and its error goes into ``xmp_error``; the analysis goes on.
+        """
+        updates = []
+        for key in keys:
+            rel = self.to_rel(key)
+            row = self.db.execute("SELECT files, rating, xmp_sig FROM shots WHERE key = ?", (rel,)).fetchone()
+            if row is None:
+                continue
+            files = [self.to_abs(f) for f in json.loads(row[0])]
+            found = []
+            for sidecar in existing_sidecars(key, files):
+                try:
+                    st = sidecar.stat()
+                except OSError:
+                    continue
+                found.append((sidecar, f"{self.to_rel(sidecar)}:{st.st_size}:{st.st_mtime_ns}"))
+            sig = f"x{XMP_SIG_VERSION}|" + "|".join(part for _, part in found)
+            if sig == row[2]:
+                continue
+            ratings: list[int] = []
+            labels: list[str] = []
+            errors: list[str] = []
+            for sidecar, _ in found:
+                if self.root is not None and not inside_root(self.root, [str(sidecar)]):
+                    errors.append(f"{sidecar.name}: polku ei ole kirjastossa")  # a symlink out of the library
+                    continue
+                try:
+                    text = sidecar.read_bytes().decode("utf-8")
+                    rating, label = xmp_read(text)
+                except (OSError, UnicodeDecodeError, XmpError) as e:
+                    why = e.strerror or str(e) if isinstance(e, OSError) else str(e)
+                    errors.append(f"{sidecar.name}: {why}")
+                    continue
+                if self.karsija_values(sidecar, text, rating, label, row[1]):
+                    continue
+                if rating:
+                    ratings.append(rating)
+                if label:
+                    labels.append(label)
+            updates.append(
+                (sig, max(ratings) if ratings else None, labels[0] if labels else "", "; ".join(errors), rel)
+            )
+        self.db.executemany(
+            "UPDATE shots SET xmp_sig = ?, xmp_rating = ?, xmp_label = ?, xmp_error = ? WHERE key = ?", updates
+        )
+        return len(updates)
+
+    def karsija_values(
+        self, sidecar: Path, text: str, rating: int | None, label: str, user_rating: int | None = None
+    ) -> bool:
+        """The rating and label of a sidecar are ones karsija wrote, not the user's own: none at all, a pair only
+        karsija's verdicts give (5 / Green, 1 / Yellow, -1 / Red, as ``scan --write-xmp`` writes them), the very
+        content an apply that is not restored wrote into it, or, in a sidecar such an apply last wrote and another
+        program has rewritten since, values that apply would write (``user_rating``: the shot's stars in karsija)."""
+        if not rating and not label:
+            return True
+        if (rating, label) in OWN_PAIRS:
+            return True
+        ops = self.db.execute(
+            "SELECT o.new_sha256, a.status FROM apply_ops o JOIN applies a ON a.id = o.apply_id "
+            "WHERE o.src = ? AND o.kind IN ('xmp_create', 'xmp_update') AND o.done = 1 ORDER BY a.id DESC, o.seq DESC",
+            (self.to_rel(sidecar),),
+        ).fetchall()
+        written = [sha for sha, status in ops if status != "undone"]
+        if hashlib.sha256(text.encode("utf-8")).hexdigest() in written:
+            return True
+        if not ops or ops[0][1] == "undone":
+            return False
+        ratings = {None, *(int(v) for v in OWN_RATING_VALUES if v)}
+        return (rating in ratings or (rating is not None and rating == user_rating)) and label in OWN_LABEL_VALUES
 
     def mark_missing(self, event_id: int, on_disk: set[str]) -> None:
         """After scanning an event folder: shots not found are ``missing`` and lose their group and suggestion,

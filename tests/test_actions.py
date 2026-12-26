@@ -16,6 +16,7 @@ from karsija.actions import (
     XmpError,
     XmpWriteError,
     move_rejects,
+    xmp_read,
     xmp_set,
     xmp_values,
 )
@@ -331,3 +332,27 @@ def test_move_rejects(tmp_path: Path) -> None:
     assert move_rejects(shot, {"blurry", "similar"})
     assert sorted(p.name for p in tmp_path.iterdir()) == [REJECT_DIR]
     assert sorted(p.name for p in (tmp_path / REJECT_DIR).iterdir()) == ["a.jpg", "a.nef", "a.nef.xmp", "a.xmp"]
+
+
+def test_xmp_read_fixtures() -> None:
+    assert xmp_read((FIXTURES / "darktable.nef.xmp").read_text()) == (1, "")
+    assert xmp_read((FIXTURES / "digikam.xmp").read_text()) == (2, "Blue")
+    assert xmp_read(ELEMENT_FORM) == xmp_read(ELEMENT_FORM.replace("\n", "\r\n"))
+    assert xmp_read(actions.NEW_XMP) == (None, "")
+
+
+@pytest.mark.parametrize(
+    ("rating", "expected"),
+    [("4", 4), (" 3 ", 3), ("-1", -1), ("0", 0), ("4.0", 4), ("7", None), ("x", None), ("", None)],
+)
+def test_xmp_read_rating_values(rating: str, expected: int | None) -> None:
+    text = actions.NEW_XMP.replace(
+        'xmlns:xmp="http://ns.adobe.com/xap/1.0/"', f'xmlns:xmp="{XMP_NS}" xmp:Rating="{rating}"'
+    )
+    assert xmp_read(text) == (expected, "")
+
+
+@pytest.mark.parametrize("content", ["", "not xml", "<x:xmpmeta xmlns:x='adobe:ns:meta/'><broken></x:xmpmeta>"])
+def test_xmp_read_invalid(content: str) -> None:
+    with pytest.raises(XmpError):
+        xmp_read(content)

@@ -1035,3 +1035,50 @@ def test_settings_change_waits_for_a_judging_job(own: Server, monkeypatch: pytes
     assert not put.is_alive()
     assert wait_for_job(own.client, job_id)["status"] == "done"
     assert {s["auto_verdict"] for n, s in own.shots().items() if n in BURST} == {"keep"}  # gap 0.1, not 3
+
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def test_ratings_of_other_programs_are_shown_and_protected(own: Server) -> None:
+    shots = own.shots()
+    assert shots["motion.jpg"]["auto_verdict"] == "blurry"
+    assert (shots["motion.jpg"]["xmp_rating"], shots["motion.jpg"]["xmp_label"]) == (None, "")
+    digikam = (FIXTURES / "digikam.xmp").read_text()  # 2 stars, Blue
+    sidecar = own.root / EVENT / "motion.xmp"
+    sidecar.write_text(digikam.replace('xmp:Rating="2"', 'xmp:Rating="4"'))
+
+    job = analyse(own)
+    assert job["status"] == "done" and job["total"] == 0  # the images are not analysed again
+    motion = own.shots()["motion.jpg"]
+    assert (motion["xmp_rating"], motion["xmp_label"], motion["xmp_error"]) == (4, "Blue", "")
+    assert motion["rating"] is None  # karsija's own stars stay apart
+    assert motion["auto_verdict"] == "keep"
+    assert motion["reason"].startswith("omat tähdet (4) sivutiedostossa, ei ehdoteta hylättäväksi; paras ryhmästään")
+    ev = own.client.get(f"/api/events/{own.event_id}").json()["event"]
+    assert ev["candidates"] == 5  # one fewer
+
+    # a settings change judges again from the stored values, and keeps the protection
+    assert own.client.put("/api/settings", json={"gap": 2.0}).status_code == 200
+    assert own.shots()["motion.jpg"]["auto_verdict"] == "keep"
+
+    # an invalid sidecar fails nothing: it counts as none and says why
+    sidecar.write_text("<x:xmpmeta xmlns:x='adobe:ns:meta/'><broken></x:xmpmeta>")
+    st = sidecar.stat()
+    os.utime(sidecar, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+    assert analyse(own)["status"] == "done"
+    motion = own.shots()["motion.jpg"]
+    assert motion["xmp_rating"] is None and motion["xmp_error"].startswith("motion.xmp: virheellinen XML")
+    assert motion["auto_verdict"] == "blurry"
+
+
+def test_values_an_apply_wrote_are_not_the_users_own(own: Server) -> None:
+    shots = own.shots()
+    sharp = shots["sharp.jpg"]["id"]
+    own.client.patch(f"/api/shots/{sharp}", json={"rating": 4})
+    plan = own.client.get(f"/api/events/{own.event_id}/apply-plan").json()
+    resp = own.client.post(f"/api/events/{own.event_id}/apply", json={"confirm_token": plan["confirm_token"]})
+    assert resp.status_code == 200, resp.text
+    assert (own.root / EVENT / "sharp.xmp").exists()
+    assert analyse(own)["status"] == "done"
+    assert own.shots()["sharp.jpg"]["xmp_rating"] is None
