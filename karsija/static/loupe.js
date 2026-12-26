@@ -327,17 +327,26 @@ function Meta({ shot, best, position, exif, exifError }) {
 }
 
 /**
- * Text over the stage: the zoom, and what is still loading or could not be shown. `box` as `layout` gives it,
- * `loading` whether the full preview is still loading, `big` as `useOriginal` gives it.
+ * Parts of the text over the stage, `{ parts, failure }`: `parts` the zoom and what is still loading, `failure` what
+ * could not be shown (null when nothing failed), for `labelContent` to show in the error colour. `box` as `layout`
+ * gives it, `loading` whether the full preview is still loading, `big` as `useOriginal` gives it.
  */
 export function stageLabel(box, dpr, loading, big) {
   const zoomed = box?.zoomed;
-  return [
-    zoomed && zoomLabel(box.s, dpr),
-    loading && 'ladataan…',
-    zoomed && !loading && big.loading && 'ladataan täyttä tarkkuutta…',
-    zoomed && big.failed && 'täyttä tarkkuutta ei saatu, näkyvissä esikatselu',
-  ].filter(Boolean).join(' · ');
+  return {
+    parts: [
+      zoomed && zoomLabel(box.s, dpr),
+      loading && 'ladataan…',
+      zoomed && !loading && big.loading && 'ladataan täyttä tarkkuutta…',
+    ].filter(Boolean),
+    failure: zoomed && big.failed ? 'täyttä tarkkuutta ei saatu, näkyvissä esikatselu' : null,
+  };
+}
+
+/** Content of the stage label: `parts` joined, then `failure` in the error colour, like the stage's other failures. */
+export function labelContent({ parts, failure }) {
+  const text = parts.filter(Boolean).join(' · ');
+  return [text, text && failure && ' · ', failure && html`<span class="error">${failure}</span>`];
 }
 
 /** Natural size `{ src, w, h }` of a loaded image, from its `load` event. */
@@ -466,7 +475,7 @@ export function Loupe({ shot, best, position, neighbours, keys }) {
       ${failed && html`<p class="stage-label error">Täysikokoista esikatselua ei voi näyttää; näkyvissä on vain
         ruudukon pikkukuva, josta terävyyttä ei voi arvioida.</p>`}
       ${!failed && (box?.zoomed || !loaded) && html`<span class="stage-label">
-        ${stageLabel(box, dpr, !loaded, big)}</span>`}
+        ${labelContent(stageLabel(box, dpr, !loaded, big))}</span>`}
     </div>
     <${Meta} shot=${shot} best=${best} position=${position} exif=${exif} exifError=${exifError} />
   </div>`;
