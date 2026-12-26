@@ -22,7 +22,7 @@ from pathlib import Path
 import cv2
 
 from karsija import cache, face_trial, faces, sharpness_trial
-from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError, move_rejects, xmp_set, xmp_values
+from karsija.actions import REJECT_DIR, UserValuesKept, XmpError, XmpWriteError, xmp_set, xmp_values
 from karsija.analysis import DEFAULT_SETTINGS, VERDICT_FI, Shot, analyse_file, group_shots, judge
 from karsija.library import collect_shots, find_event_dirs, load_image, source_file
 from karsija.previews import default_cache_dir
@@ -168,16 +168,21 @@ def write_csv(report_dir: Path, results: dict[Path, list[Shot]]) -> Path:
 # Main
 # --------------------------------------------------------------------------- #
 SHUTDOWN_GRACE = 2  # seconds the server waits for open requests when stopped
-MOVE_KINDS = {"blurry", "similar"}
 SCAN_EPILOG = (
     "Mitään ei poisteta. --write-xmp kirjoittaa tuomion XMP-sivutiedostoihin arvioksi ja väritunnisteeksi "
-    "(xmp:Rating, xmp:Label): Paras 5 / Green, Pidä 3, Samankaltainen 1 / Yellow, Epäterävä -1 / Red; "
+    "(xmp:Rating, xmp:Label): Paras 3 / Green, Pidä 3, Samankaltainen 1 / Yellow, Epäterävä -1 / Red; "
     "analysoimatta jääneisiin ei kosketa. Olemassa olevissa sivutiedostoissa muut tiedot säilyvät. Kuva, jonka "
-    "sivutiedostossa on oma arvio tai väritunniste (muu kuin karsijan kirjoittama), jätetään ennalleen; "
+    "sivutiedostossa on oma arvio tai väritunniste (muu kuin karsijan kirjoittama; aiempien versioiden "
+    "5 / Green lasketaan karsijan omaksi), jätetään ennalleen; "
     "--xmp-overwrite korvaa nekin. Pidä-tuomio poistaa vain karsijan omat väritunnisteet. nimi.xmp luodaan "
-    "vain, jos kuvalla ei ole yhtään sivutiedostoa. "
-    f"--move siirtää karsitut tapahtumakansion {REJECT_DIR}-alikansioon, josta ne voi siirtää takaisin käsin "
-    "(siirtoa ei kirjata, joten Palauta karsitut ei palauta sitä)."
+    "vain, jos kuvalla ei ole yhtään sivutiedostoa. --write-xmp ei kirjaa muutoksia, joten Palauta karsitut ei "
+    "palauta niitä. scan ei siirrä kuvia: karsi ne selaimessa (karsija serve), jossa Toteuta siirtää tarkastetut "
+    f"karsitut {REJECT_DIR}-alikansioon ja Palauta karsitut palauttaa ne."
+)
+MOVE_RETIRED = (
+    "--move on poistettu: karsija ei siirrä kuvia ilman tarkastusta ja palautettavaa lokia. Karsi kuvat "
+    f"selaimessa: karsija serve JUURI. Toteuta siirtää tarkastetut karsitut {REJECT_DIR}-alikansioon, ja "
+    "Palauta karsitut palauttaa ne."
 )
 
 
@@ -254,7 +259,8 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument(
         "--xmp-overwrite", action="store_true", help="--write-xmp korvaa myös omat arviot ja väritunnisteet"
     )
-    sc.add_argument("--move", default="", help="siirrä _karsitut-alikansioon: blurry,similar")
+    # retired: kept hidden so that an old command line gets told where the moves went, not just "unrecognized"
+    sc.add_argument("--move", nargs="?", const="", default=None, help=argparse.SUPPRESS)
     sc.set_defaults(func=scan)
 
     sv = sub.add_parser(
@@ -457,13 +463,12 @@ def write_xmp(shot: Shot, overwrite: bool = False) -> str:
 
 
 def scan(args: argparse.Namespace) -> int:
+    if args.move is not None:
+        print(MOVE_RETIRED, file=sys.stderr)
+        return 1
     root = args.root.expanduser().resolve()
     if not root.is_dir():
         print(f"Kansiota ei löydy: {root}", file=sys.stderr)
-        return 1
-    move_kinds = {k.strip() for k in args.move.split(",") if k.strip()}
-    if move_kinds - MOVE_KINDS:
-        print("--move hyväksyy vain arvot blurry,similar", file=sys.stderr)
         return 1
     if args.xmp_overwrite and not args.write_xmp:
         print("--xmp-overwrite toimii vain yhdessä --write-xmp:n kanssa", file=sys.stderr)
@@ -487,7 +492,6 @@ def scan(args: argparse.Namespace) -> int:
         results = analyse_events(store, root, events, args.workers)
 
         xmp_stats = {"updated": 0, "created": 0, "unchanged": 0, "user": 0, "skip": 0, "error": 0}
-        moved = 0
         for shots in results.values():
             group_shots(shots, args.gap, args.hamming, 0.9)
             judge(shots, args.abs_blur, args.rel_blur, args.sim_keep)
@@ -495,10 +499,6 @@ def scan(args: argparse.Namespace) -> int:
             if args.write_xmp:
                 for s in shots:
                     xmp_stats[write_xmp(s, args.xmp_overwrite)] += 1
-            if move_kinds:
-                moved_keys = [s.key for s in shots if move_rejects(s, move_kinds)]
-                store.mark_moved(moved_keys)
-                moved += len(moved_keys)
     finally:
         store.commit()
         store.close()
@@ -513,8 +513,6 @@ def scan(args: argparse.Namespace) -> int:
     print("Tulokset: " + ", ".join(f"{VERDICT_FI.get(k, k)} {v}" for k, v in counts.items()))
     if args.write_xmp:
         print(f"XMP: {xmp_summary(xmp_stats)}")
-    if move_kinds:
-        print(f"Siirretty {moved} kuvaa {REJECT_DIR}-alikansioihin")
     print(f"Raportti: {html_path.resolve()}\nCSV:      {csv_path.resolve()}")
     return 1 if args.write_xmp and xmp_stats["error"] else 0
 

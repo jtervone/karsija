@@ -10,16 +10,13 @@ import pytest
 
 from karsija import actions
 from karsija.actions import (
-    REJECT_DIR,
     XMP_NS,
     UserValuesKept,
     XmpError,
     XmpWriteError,
-    move_rejects,
     xmp_set,
     xmp_values,
 )
-from karsija.analysis import Shot
 
 FIXTURES = Path(__file__).parent / "fixtures"
 RATING, LABEL = f"{{{XMP_NS}}}Rating", f"{{{XMP_NS}}}Label"
@@ -45,13 +42,6 @@ NEW_RATED = """<x:xmpmeta xmlns:x="adobe:ns:meta/">
  </rdf:RDF>
 </x:xmpmeta>
 """
-
-
-def make_pair(tmp_path: Path, verdict: str) -> Shot:
-    raw, jpg = tmp_path / "a.nef", tmp_path / "a.jpg"
-    raw.write_bytes(b"raw")
-    jpg.write_bytes(b"jpeg")
-    return Shot(key=str(raw), files=[str(jpg), str(raw)], verdict=verdict)
 
 
 def wrapper(text: str) -> tuple[str, str]:
@@ -243,14 +233,20 @@ def test_xmp_set_reports_failed_rollback(tmp_path: Path, monkeypatch: pytest.Mon
 
 def test_xmp_set_keep_user_values(tmp_path: Path) -> None:
     sidecar = tmp_path / "a.xmp"
-    for own in ('xmp:Rating="4"', 'xmp:Rating="3" xmp:Label="Purple"'):
+    for own in (
+        'xmp:Rating="4"',
+        'xmp:Rating="3" xmp:Label="Purple"',
+        'xmp:Rating="5"',
+        'xmp:Rating="5" xmp:Label="Red"',
+    ):
         sidecar.write_text(NEW_RATED.format(own), encoding="utf-8")
         before = sidecar.read_text(encoding="utf-8")
         with pytest.raises(UserValuesKept) as exc:
             xmp_set(tmp_path / "a.nef", 1, "Yellow", keep_user_values=True)
         assert exc.value.sidecar == sidecar and sidecar.read_text(encoding="utf-8") == before
-    # karsija's own values (and darktable's default 1 star, digiKam's 0) are replaced
-    for own in ('xmp:Rating="5" xmp:Label="Green"', 'xmp:Rating="0"', ""):
+    # karsija's own values (also 5 / Green, which earlier versions wrote for the best, and darktable's default 1 star,
+    # digiKam's 0) are replaced
+    for own in ('xmp:Rating="5" xmp:Label="Green"', 'xmp:Rating="3" xmp:Label="Green"', 'xmp:Rating="0"', ""):
         sidecar.write_text(NEW_RATED.format(own), encoding="utf-8")
         xmp_set(tmp_path / "a.nef", 1, "Yellow", keep_user_values=True)
         assert rating_label(sidecar.read_text(encoding="utf-8")) == [("1", "Yellow")]
@@ -309,25 +305,16 @@ def test_xmp_set_malformed_left_untouched(tmp_path: Path, content: str | bytes) 
 
 
 def test_xmp_values() -> None:
-    assert xmp_values("best") == (5, "Green")
+    assert xmp_values("best") == (3, "Green")  # the same rating as any keep: higher ones are the user's (issue #32)
     assert xmp_values("keep") == (3, "")
     assert xmp_values("similar") == (1, "Yellow")
     assert xmp_values("blurry") == (-1, "Red")
     assert xmp_values("error") is None
     assert xmp_values("best", "reject", 4) == (-1, "Red")
     assert xmp_values("blurry", "keep") == (3, "")
-    assert xmp_values("best", "keep") == (5, "Green")
+    assert xmp_values("best", "keep") == (3, "Green")
+    assert xmp_values("best", "keep", 2) == (2, "Green")
     assert xmp_values("similar", None, 4) == (4, "Yellow")
     assert xmp_values("blurry", None, 5) == (5, "Red")  # the label follows the verdict, the stars the user
     assert xmp_values("best", None, 0) == (0, "Green")
     assert xmp_values("error", "keep", 2) == (2, "")
-
-
-def test_move_rejects(tmp_path: Path) -> None:
-    shot = make_pair(tmp_path, "blurry")
-    (tmp_path / "a.nef.xmp").write_text("darktable")
-    (tmp_path / "a.xmp").write_text("digikam")
-    assert not move_rejects(shot, {"similar"})
-    assert move_rejects(shot, {"blurry", "similar"})
-    assert sorted(p.name for p in tmp_path.iterdir()) == [REJECT_DIR]
-    assert sorted(p.name for p in (tmp_path / REJECT_DIR).iterdir()) == ["a.jpg", "a.nef", "a.nef.xmp", "a.xmp"]
