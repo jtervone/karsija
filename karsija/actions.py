@@ -241,6 +241,11 @@ def _merge(text: str, rating: int, label: str, keep_user_values: bool = False) -
     return text[:start] + out + text[end:]
 
 
+def new_sidecar(rating: int, label: str) -> str:
+    """The content of a sidecar karsija creates for these values (``xmp_set`` on an image without one)."""
+    return _merge(NEW_XMP, rating, label)
+
+
 def existing_sidecars(path: str | Path, files: Iterable[str | Path] = ()) -> list[Path]:
     """The sidecars of an image (and of ``files``) that exist, in the order ``sidecars`` gives them."""
     return [c for c in sidecars(path, files) if c.exists()]

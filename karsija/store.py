@@ -39,6 +39,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import time
 from collections import Counter
 from collections.abc import Collection
@@ -54,6 +55,7 @@ from karsija.actions import (
     REJECT_DIR,
     XmpError,
     existing_sidecars,
+    new_sidecar,
     xmp_read,
 )
 from karsija.analysis import DEFAULT_SETTINGS, Shot
@@ -63,6 +65,7 @@ CACHE_VERSION = 4
 RAW_CACHE_VERSION = 5  # shots without a JPEG: 5 = analysed upright, turned by the RAW's own orientation
 SCHEMA_VERSION = 7
 XMP_SIG_VERSION = 1  # shots.xmp_sig: a new version reads every sidecar again
+MAX_SIDECAR = 16 * 1024 * 1024  # bytes: a larger "sidecar" is not read
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -595,6 +598,8 @@ class Store:
                     st = sidecar.stat()
                 except OSError:
                     continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue  # a FIFO or a device would block the analysis
                 found.append((sidecar, f"{self.to_rel(sidecar)}:{st.st_size}:{st.st_mtime_ns}"))
             sig = f"x{XMP_SIG_VERSION}|" + "|".join(part for _, part in found)
             if sig == row[2]:
@@ -602,9 +607,12 @@ class Store:
             ratings: list[int] = []
             labels: list[str] = []
             errors: list[str] = []
-            for sidecar, _ in found:
+            for sidecar, part in found:
                 if self.root is not None and not inside_root(self.root, [str(sidecar)]):
                     errors.append(f"{sidecar.name}: polku ei ole kirjastossa")  # a symlink out of the library
+                    continue
+                if int(part.rsplit(":", 2)[1]) > MAX_SIDECAR:
+                    errors.append(f"{sidecar.name}: liian suuri sivutiedostoksi")
                     continue
                 try:
                     text = sidecar.read_bytes().decode("utf-8")
@@ -631,12 +639,15 @@ class Store:
         self, sidecar: Path, text: str, rating: int | None, label: str, user_rating: int | None = None
     ) -> bool:
         """The rating and label of a sidecar are ones karsija wrote, not the user's own: none at all, a pair only
-        karsija's verdicts give (5 / Green, 1 / Yellow, -1 / Red, as ``scan --write-xmp`` writes them), the very
-        content an apply that is not restored wrote into it, or, in a sidecar such an apply last wrote and another
+        karsija's verdicts give (5 / Green, 1 / Yellow, -1 / Red, as ``scan --write-xmp`` writes them), a sidecar
+        exactly as karsija creates one for its values (``scan --write-xmp`` or an apply on a shot without one), the
+        very content an apply that is not restored wrote into it, or, in a sidecar such an apply last wrote and another
         program has rewritten since, values that apply would write (``user_rating``: the shot's stars in karsija)."""
         if not rating and not label:
             return True
         if (rating, label) in OWN_PAIRS:
+            return True
+        if rating is not None and text == new_sidecar(rating, label):
             return True
         ops = self.db.execute(
             "SELECT o.new_sha256, a.status FROM apply_ops o JOIN applies a ON a.id = o.apply_id "

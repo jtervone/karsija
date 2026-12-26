@@ -159,6 +159,7 @@ progress:indeterminate::-moz-progress-bar { background: transparent; }
 .card .xmp {
   position: absolute; left: .3rem; top: .3rem; padding: 0 .3rem; border-radius: 4px; font-size: .85rem;
   background: rgba(0, 0, 0, .7); border: 1px solid var(--xmp);
+  max-width: calc(100% - 2.5rem); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;  /* clear of ✓/✕ */
 }
 .pane-info .xmp { margin-left: .4rem; font-weight: normal; }
 .card figcaption { padding: .2rem .4rem .3rem; font-size: .75rem; line-height: 1.35; }

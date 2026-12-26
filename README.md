@@ -218,7 +218,9 @@ In `karsija serve`:
 
 `karsija scan` is different: `--move` and `--write-xmp` act on the automatic verdicts directly, without review. They
 are not logged and cannot be restored with Palauta karsitut (`--move` can only be undone by moving the files back by
-hand), and `--xmp-overwrite` replaces your own ratings and labels without keeping a copy.
+hand), and `--xmp-overwrite` replaces your own ratings and labels without keeping a copy. Nor does `scan` read
+ratings from other programs (see [Ratings from other programs](#ratings-from-other-programs)): a shot you starred in
+darktable or Lightroom can still be moved or rated as a reject.
 
 ### Toteuta
 
@@ -296,14 +298,19 @@ apart from the stars given in karsija. They are only shown: karsija's own stars 
   wrote into it, or one such an apply last wrote and another program has rewritten since, with the rating and label
   that apply would write (3, 5, 1, -1 or the shot's stars in karsija; Green, Yellow, Red or none). Neither are the
   pairs only karsija's verdicts give, as `scan --write-xmp` writes them: 5 / Green, 1 / Yellow, -1 / Red (a pair
-  you gave by hand in exactly that combination is taken as karsija's too).
+  you gave by hand in exactly that combination is taken as karsija's too), nor a sidecar exactly as karsija creates
+  one for a shot that had none. `scan --write-xmp` writes 3 without a label for a keep: in a sidecar it created that
+  is recognised, but merged into an existing sidecar (darktable, digiKam) it cannot be told apart from your own 3
+  stars, as `scan` keeps no record the server reads. It then shows as another program's rating and protects the
+  shot.
 - With several sidecars, the highest rating of them and the first label count. A rating that is not a number in
   -1..5 counts as none.
 - **A changed sidecar is noticed at the next analysis** (Analysoi, Analysoi uudelleen, Analysoi kaikki) without
   analysing the image again: each sidecar is read only when its name, size or modification time differs from when
   it was last read. A settings change judges again with the values last read.
-- **A sidecar that is not valid XMP or cannot be read fails nothing**: it counts as having no values, and the loupe
-  says which sidecar it is and why. The other sidecars of the shot are still read.
+- **A sidecar that is not valid XMP, cannot be read or is larger than 16 MiB fails nothing**: it counts as having no
+  values, and the loupe says which sidecar it is and why. The other sidecars of the shot are still read. Something
+  other than a regular file at a sidecar's name (a FIFO, a device) is passed over.
 
 ### Network
 
@@ -407,7 +414,7 @@ analysis and face detection time per shot. It writes nothing.
 
 `<hash>` is the first 16 hex digits of the SHA-256 of the resolved library root, so every library gets its own
 database. It is separate from the `scan` command's `karsija.sqlite`, so the server's first analysis repeats the work
-even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 6), after which an
+even if `scan` has already analysed the library. Upgrading karsija upgrades it too (now schema 7), after which an
 older karsija can no longer open it. Events analysed before schema 3 count as analysed, at the end of the last
 finished analysis job that covered them (with no time shown when there is none). Shots whose files have disappeared
 are left out of the event; if they come back, their decisions are still there.
@@ -482,7 +489,7 @@ Everything goes into the `--report` folder (default `./karsintaraportti`):
   analysed without one (see [Faces](#faces)). It also stores the EXIF
   capture data of every shot (time, exposure, aperture, ISO, focal length, camera, lens).
   Shots cached by an older version get their EXIF read on the next run without being analysed again.
-  The first run with this version upgrades the database (schema 6); older versions of karsija can
+  The first run with this version upgrades the database (schema 7); older versions of karsija can
   no longer open it after that.
 
 Optional actions, both on the automatic verdicts (nothing is deleted here either):

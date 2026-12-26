@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 from conftest import EXIF_META, Library
 
+from karsija import store as store_module
+from karsija.actions import xmp_set
 from karsija.analysis import DEFAULT_SETTINGS, Shot
 from karsija.store import CACHE_VERSION, RAW_CACHE_VERSION, SCHEMA, SCHEMA_VERSION, UNSET, Store, default_db_path
 
@@ -592,3 +594,28 @@ def test_upgrade_to_7_adds_the_sidecar_columns(tmp_path: Path) -> None:
         "",
     )
     store.close()
+
+
+def test_a_sidecar_karsija_created_is_not_the_users_own(xmp_lib: tuple[Store, Path, Path]) -> None:
+    """scan --write-xmp writes 3 without a label for a keep: in a sidecar it created, that is recognised."""
+    store, _root, event = xmp_lib
+    xmp_set(event / "a.jpg", 3, "")
+    xmp_set(event / "b.jpg", 4, "Purple")
+    store.refresh_xmp([str(event / "a.jpg"), str(event / "b.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (None, "")
+    # the same values in a sidecar of another program's: the user's own
+    write_xmp(event / "a.xmp", 3)
+    store.refresh_xmp([str(event / "a.jpg")])
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg")[:2] == (3, "")
+
+
+def test_refresh_xmp_passes_over_odd_and_huge_files(
+    xmp_lib: tuple[Store, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, _root, event = xmp_lib
+    os.mkfifo(event / "a.xmp")  # reading it would block
+    (event / "b.xmp").write_bytes((FIXTURES / "digikam.xmp").read_bytes())
+    monkeypatch.setattr(store_module, "MAX_SIDECAR", 100)
+    assert store.refresh_xmp([str(event / "a.jpg"), str(event / "b.jpg")]) == 2
+    assert sidecar_values(store, "2025/2025-06-01-x/a.jpg") == (None, "", "")
+    assert sidecar_values(store, "2025/2025-06-01-x/b.jpg") == (None, "", "b.xmp: liian suuri sivutiedostoksi")
